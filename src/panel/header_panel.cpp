@@ -107,12 +107,14 @@ void ShowHeaderPanel(const State &state) {
 
     // 金币显示
     uint32_t gold = state.global_logistics_status.has_value() ? state.global_logistics_status->remaining_economy() : 0;
-    ImGui::PushFont(ImGui::GetFont(), 18);
-    ImFormatStringToTempBuffer(&text_begin, &text_end, "%d", gold);
-    draw_list->AddText(ImVec2(window_pos.x + (window_size.x - ImGui::CalcTextSize(text_begin, text_end).x) / 2, countdown_bottom + 10 * ImGui::GetScale()), IM_COL32(255, 215, 0, 255), text_begin);
+    ImGui::PushFont(ImGui::GetFont(), 16);
+    ImFormatStringToTempBuffer(&text_begin, &text_end, "经济 %u", gold);
+    ImVec2 gold_size = ImGui::CalcTextSize(text_begin, text_end);
+    float gold_top = countdown_bottom + 6 * ImGui::GetScale();
+    draw_list->AddText(ImVec2(window_pos.x + (window_size.x - gold_size.x) / 2, gold_top), IM_COL32(255, 215, 0, 255), text_begin, text_end);
     ImGui::PopFont();
 
-    // 前哨站血条和基地血条
+    // 前哨站血条和基地血条 (RM27: 前哨上限 1000, 基地上限 10000, 新增累计控制度 CP)
     ImU32 red_color = IM_COL32(250, 63, 64, 255);
     ImU32 blue_color = IM_COL32(3, 187, 245, 255);
     ImU32 red_color_translated = IM_COL32(250, 63, 64, 50);
@@ -134,33 +136,39 @@ void ShowHeaderPanel(const State &state) {
     float blue_outpost_health_right = blue_health_right;
     float blue_base_health_left = blue_health_left;
     float blue_base_health_right = blue_health_right - (blue_health_right - blue_health_left) * outpost_length_ratio - base_health_horizontal_padding / 2;
-    uint32_t outpost_max_health = 1500;
-    uint32_t base_max_health = 5000;
-    uint32_t red_outpost_health, red_base_health, red_base_shield, blue_outpost_health, blue_base_health, blue_base_shield;
-    if (state.global_unit_status.has_value() && state.robot_static_status.has_value()) {
-        if (state.robot_static_status->robot_id() < 100) {
-            red_outpost_health = state.global_unit_status->outpost_health();
-            red_base_health = state.global_unit_status->base_health();
-            red_base_shield = state.global_unit_status->base_shield();
-            blue_outpost_health = state.global_unit_status->enemy_outpost_health();
-            blue_base_health = state.global_unit_status->enemy_base_health();
-            blue_base_shield = state.global_unit_status->enemy_base_shield();
+    constexpr uint32_t outpost_max_health = 1000;
+    constexpr uint32_t base_max_health = 10000;
+    const bool is_red_team = !state.robot_static_status.has_value() || state.robot_static_status->robot_id() < 100;
+    uint32_t red_outpost_health = 0, red_base_health = 0, red_base_ctrl = 0;
+    uint32_t blue_outpost_health = 0, blue_base_health = 0, blue_base_ctrl = 0;
+    uint32_t red_cp = 0, blue_cp = 0;
+    if (state.global_unit_status.has_value()) {
+        const auto &unit = *state.global_unit_status;
+        red_outpost_health = unit.outpost_r_health();
+        blue_outpost_health = unit.outpost_b_health();
+        if (is_red_team) {
+            red_base_health = unit.base_health();
+            red_base_ctrl = unit.base_shield();
+            blue_base_health = unit.enemy_base_health();
+            blue_base_ctrl = unit.enemy_base_shield();
+            red_cp = unit.total_cp_ally();
+            blue_cp = unit.total_cp_enemy();
         } else {
-            red_outpost_health = state.global_unit_status->enemy_outpost_health();
-            red_base_health = state.global_unit_status->enemy_base_health();
-            red_base_shield = state.global_unit_status->enemy_base_shield();
-            blue_outpost_health = state.global_unit_status->outpost_health();
-            blue_base_health = state.global_unit_status->base_health();
-            blue_base_shield = state.global_unit_status->base_shield();
+            red_base_health = unit.enemy_base_health();
+            red_base_ctrl = unit.enemy_base_shield();
+            blue_base_health = unit.base_health();
+            blue_base_ctrl = unit.base_shield();
+            red_cp = unit.total_cp_enemy();
+            blue_cp = unit.total_cp_ally();
         }
-    } else {
-        red_outpost_health = 0;
-        red_base_health = 0;
-        red_base_shield = 0;
-        blue_outpost_health = 0;
-        blue_base_health = 0;
-        blue_base_shield = 0;
     }
+
+    // RM27 累计控制度显示
+    ImGui::PushFont(ImGui::GetFont(), 13);
+    ImFormatStringToTempBuffer(&text_begin, &text_end, "CP %u : %u", red_cp, blue_cp);
+    ImVec2 cp_size = ImGui::CalcTextSize(text_begin, text_end);
+    draw_list->AddText(ImVec2(window_pos.x + (window_size.x - cp_size.x) / 2, gold_top + gold_size.y + 4 * ImGui::GetScale()), IM_COL32(140, 235, 255, 255), text_begin, text_end);
+    ImGui::PopFont();
 
     // 绘制血条背景
     draw_list->AddRectFilled(ImVec2(red_outpost_health_left, building_health_top), ImVec2(red_outpost_health_right, building_health_bottom), red_color_translated, rounding, ImDrawFlags_RoundCornersLeft);
@@ -170,16 +178,20 @@ void ShowHeaderPanel(const State &state) {
 
     // 绘制血条填充
     if (red_outpost_health > 0) {
-        draw_list->AddRectFilled(ImVec2(red_outpost_health_left + (red_outpost_health_right - red_outpost_health_left) * (1 - static_cast<float>(red_outpost_health) / static_cast<float>(outpost_max_health)), building_health_top), ImVec2(red_outpost_health_right, building_health_bottom), red_color, rounding, ImDrawFlags_RoundCornersLeft);
+        const float ratio = std::clamp(static_cast<float>(red_outpost_health) / static_cast<float>(outpost_max_health), 0.0f, 1.0f);
+        draw_list->AddRectFilled(ImVec2(red_outpost_health_left + (red_outpost_health_right - red_outpost_health_left) * (1.0f - ratio), building_health_top), ImVec2(red_outpost_health_right, building_health_bottom), red_color, rounding, ImDrawFlags_RoundCornersLeft);
     }
     if (red_base_health > 0) {
-        draw_list->AddRectFilled(ImVec2(red_base_health_left + (red_base_health_right - red_base_health_left) * (1 - static_cast<float>(red_base_health) / static_cast<float>(base_max_health)), building_health_top), ImVec2(red_base_health_right, building_health_bottom), red_color, rounding, ImDrawFlags_RoundCornersLeft);
+        const float ratio = std::clamp(static_cast<float>(red_base_health) / static_cast<float>(base_max_health), 0.0f, 1.0f);
+        draw_list->AddRectFilled(ImVec2(red_base_health_left + (red_base_health_right - red_base_health_left) * (1.0f - ratio), building_health_top), ImVec2(red_base_health_right, building_health_bottom), red_color, rounding, ImDrawFlags_RoundCornersLeft);
     }
     if (blue_outpost_health > 0) {
-        draw_list->AddRectFilled(ImVec2(blue_outpost_health_left, building_health_top), ImVec2(blue_outpost_health_left + (blue_outpost_health_right - blue_outpost_health_left) * (static_cast<float>(blue_outpost_health) / static_cast<float>(outpost_max_health)), building_health_bottom), blue_color, rounding, ImDrawFlags_RoundCornersRight);
+        const float ratio = std::clamp(static_cast<float>(blue_outpost_health) / static_cast<float>(outpost_max_health), 0.0f, 1.0f);
+        draw_list->AddRectFilled(ImVec2(blue_outpost_health_left, building_health_top), ImVec2(blue_outpost_health_left + (blue_outpost_health_right - blue_outpost_health_left) * ratio, building_health_bottom), blue_color, rounding, ImDrawFlags_RoundCornersRight);
     }
     if (blue_base_health > 0) {
-        draw_list->AddRectFilled(ImVec2(blue_base_health_left, building_health_top), ImVec2(blue_base_health_left + (blue_base_health_right - blue_base_health_left) * (static_cast<float>(blue_base_health) / static_cast<float>(base_max_health)), building_health_bottom), blue_color, rounding, ImDrawFlags_RoundCornersRight);
+        const float ratio = std::clamp(static_cast<float>(blue_base_health) / static_cast<float>(base_max_health), 0.0f, 1.0f);
+        draw_list->AddRectFilled(ImVec2(blue_base_health_left, building_health_top), ImVec2(blue_base_health_left + (blue_base_health_right - blue_base_health_left) * ratio, building_health_bottom), blue_color, rounding, ImDrawFlags_RoundCornersRight);
     }
 
     // 绘制血条边框
@@ -188,30 +200,30 @@ void ShowHeaderPanel(const State &state) {
     draw_list->AddRect(ImVec2(blue_outpost_health_left, building_health_top), ImVec2(blue_outpost_health_right, building_health_bottom), blue_color, rounding, 1.0f, ImDrawFlags_RoundCornersRight);
     draw_list->AddRect(ImVec2(blue_base_health_left, building_health_top), ImVec2(blue_base_health_right, building_health_bottom), blue_color, rounding, 1.0f, ImDrawFlags_RoundCornersRight);
 
-    // 血条文本
+    // 血条文本 (RM27: base_shield 为阵地控制状态，不叠加到血量数值)
     ImGui::PushFont(ImGui::GetFont(), 16);
-    ImFormatStringToTempBuffer(&text_begin, &text_end, "%d/%d", red_outpost_health, outpost_max_health);
+    ImFormatStringToTempBuffer(&text_begin, &text_end, "%u/%u", red_outpost_health, outpost_max_health);
     AddTextInTheCenterOfRect(draw_list, text_begin, text_end, red_outpost_health_left, building_health_top, red_outpost_health_right, building_health_bottom, IM_COL32(255, 255, 255, 255));
-    ImFormatStringToTempBuffer(&text_begin, &text_end, "%d/%d", red_base_health + red_base_shield, base_max_health);
+    ImFormatStringToTempBuffer(&text_begin, &text_end, "%u/%u%s", red_base_health, base_max_health, red_base_ctrl == 2 ? " [临控]" : "");
     AddTextInTheCenterOfRect(draw_list, text_begin, text_end, red_base_health_left, building_health_top, red_base_health_right, building_health_bottom, IM_COL32(255, 255, 255, 255));
-    ImFormatStringToTempBuffer(&text_begin, &text_end, "%d/%d", blue_outpost_health, outpost_max_health);
+    ImFormatStringToTempBuffer(&text_begin, &text_end, "%u/%u", blue_outpost_health, outpost_max_health);
     AddTextInTheCenterOfRect(draw_list, text_begin, text_end, blue_outpost_health_left, building_health_top, blue_outpost_health_right, building_health_bottom, IM_COL32(255, 255, 255, 255));
-    ImFormatStringToTempBuffer(&text_begin, &text_end, "%d/%d", blue_base_health + blue_base_shield, base_max_health);
+    ImFormatStringToTempBuffer(&text_begin, &text_end, "%u/%u%s", blue_base_health, base_max_health, blue_base_ctrl == 2 ? " [临控]" : "");
     AddTextInTheCenterOfRect(draw_list, text_begin, text_end, blue_base_health_left, building_health_top, blue_base_health_right, building_health_bottom, IM_COL32(255, 255, 255, 255));
     ImGui::PopFont();
 
-    // 机器人血量条
+    // RM27 机器人血量条（4 地面作战槽位：1 重装 / 3 步兵 / 4 步兵 / 7 哨兵）
     float robot_bar_top = building_health_bottom + 30 * ImGui::GetScale();
     float robot_bar_bottom = robot_bar_top + 4 * ImGui::GetScale();
     float red_robot_bar_left = red_health_left;
     float red_robot_bar_right = red_health_right;
     float blue_robot_bar_left = blue_health_left;
     float blue_robot_bar_right = blue_health_right;
-    const char *robot_names[] = {"英雄", "工程", "步兵", "步兵", "步兵", "无人机", "哨兵", "飞镖", "雷达"};
+    const char *robot_names[] = {"重装", "工程", "步兵", "步兵", "步兵", "指挥手", "哨兵", "飞镖", "雷达"};
     static_assert(sizeof(state.red_robots) / sizeof(state.red_robots[0]) == sizeof(robot_names) / sizeof(robot_names[0]));
-    int ids[] = {1, 2, 3, 4, 6, 7, 8, 9};
+    int ids[] = {1, 3, 4, 7};
     int ids_size = std::size(ids);
-    float robot_bar_spacing = 6.0f * ImGui::GetScale();
+    float robot_bar_spacing = 10.0f * ImGui::GetScale();
     ImU32 bg_color = IM_COL32(50, 50, 50, 255);
     float red_robot_bar_item_width = (red_robot_bar_right - red_robot_bar_left - robot_bar_spacing * static_cast<float>(ids_size - 1)) / static_cast<float>(ids_size);
     float blue_robot_bar_item_width = (blue_robot_bar_right - blue_robot_bar_left - robot_bar_spacing * static_cast<float>(ids_size - 1)) / static_cast<float>(ids_size);
@@ -221,14 +233,10 @@ void ShowHeaderPanel(const State &state) {
         const RobotStatus &robot = state.red_robots[id - 1];
         float bar_left = red_robot_bar_left + static_cast<float>(i) * (red_robot_bar_item_width + robot_bar_spacing);
         float bar_right = bar_left + red_robot_bar_item_width;
-        bool has_health = id != 6 && id != 8 && id != 9;// 无人机，飞镖，雷达站没有血条
-        bool show_health = has_health && robot.max_health > 0;
+        bool show_health = robot.max_health > 0;
         draw_list->AddRectFilled(ImVec2(bar_left, robot_bar_top), ImVec2(bar_right, robot_bar_bottom), bg_color, 2.0f);
         if (show_health) {
-            float ratio = static_cast<float>(robot.health) / static_cast<float>(robot.max_health);
-            if (ratio > 1.0f) {
-                ratio = 1.0f;
-            }
+            float ratio = std::clamp(static_cast<float>(robot.health) / static_cast<float>(robot.max_health), 0.0f, 1.0f);
             if (ratio > 0.0f) {
                 draw_list->AddRectFilled(ImVec2(bar_left, robot_bar_top), ImVec2(bar_left + (bar_right - bar_left) * ratio, robot_bar_bottom), red_color, 2.0f);
             }
@@ -237,15 +245,18 @@ void ShowHeaderPanel(const State &state) {
         ImVec2 id_size = ImGui::CalcTextSize(text_begin, text_end);
         draw_list->AddText(ImVec2(bar_left + (red_robot_bar_item_width - id_size.x) / 2, robot_bar_top - 2 - id_size.y), IM_COL32(255, 255, 255, 255), text_begin, text_end);
         if (show_health) {
-            ImFormatStringToTempBuffer(&text_begin, &text_end, "%d/%d", robot.health, robot.max_health);
+            ImFormatStringToTempBuffer(&text_begin, &text_end, "%u/%u", robot.health, robot.max_health);
         } else {
             ImFormatStringToTempBuffer(&text_begin, &text_end, "-");
         }
         ImVec2 health_size = ImGui::CalcTextSize(text_begin, text_end);
         float health_text_y = robot_bar_bottom + 2;
         draw_list->AddText(ImVec2(bar_left + (red_robot_bar_item_width - health_size.x) / 2, health_text_y), IM_COL32(255, 255, 255, 255), text_begin, text_end);
-        // 显示允许发弹量
-        ImFormatStringToTempBuffer(&text_begin, &text_end, "弹药:%d", robot.bullets);
+        if (is_red_team || robot.bullets > 0) {
+            ImFormatStringToTempBuffer(&text_begin, &text_end, "弹:%d", robot.bullets);
+        } else {
+            ImFormatStringToTempBuffer(&text_begin, &text_end, "弹:-");
+        }
         ImVec2 bullets_size = ImGui::CalcTextSize(text_begin, text_end);
         draw_list->AddText(ImVec2(bar_left + (red_robot_bar_item_width - bullets_size.x) / 2, health_text_y + health_size.y + 1), IM_COL32(200, 200, 200, 255), text_begin, text_end);
     }
@@ -254,14 +265,10 @@ void ShowHeaderPanel(const State &state) {
         const RobotStatus &robot = state.blue_robots[id - 1];
         float bar_left = blue_robot_bar_left + static_cast<float>(i) * (blue_robot_bar_item_width + robot_bar_spacing);
         float bar_right = bar_left + blue_robot_bar_item_width;
-        bool has_health = id != 6 && id != 8 && id != 9;// 无人机，飞镖，雷达站没有血条
-        bool show_health = has_health && robot.max_health > 0;
+        bool show_health = robot.max_health > 0;
         draw_list->AddRectFilled(ImVec2(bar_left, robot_bar_top), ImVec2(bar_right, robot_bar_bottom), bg_color, 2.0f);
         if (show_health) {
-            float ratio = static_cast<float>(robot.health) / static_cast<float>(robot.max_health);
-            if (ratio > 1.0f) {
-                ratio = 1.0f;
-            }
+            float ratio = std::clamp(static_cast<float>(robot.health) / static_cast<float>(robot.max_health), 0.0f, 1.0f);
             if (ratio > 0.0f) {
                 draw_list->AddRectFilled(ImVec2(bar_left, robot_bar_top), ImVec2(bar_left + (bar_right - bar_left) * ratio, robot_bar_bottom), blue_color, 2.0f);
             }
@@ -270,15 +277,18 @@ void ShowHeaderPanel(const State &state) {
         ImVec2 id_size = ImGui::CalcTextSize(text_begin, text_end);
         draw_list->AddText(ImVec2(bar_left + (blue_robot_bar_item_width - id_size.x) / 2, robot_bar_top - 2 - id_size.y), IM_COL32(255, 255, 255, 255), text_begin, text_end);
         if (show_health) {
-            ImFormatStringToTempBuffer(&text_begin, &text_end, "%d/%d", robot.health, robot.max_health);
+            ImFormatStringToTempBuffer(&text_begin, &text_end, "%u/%u", robot.health, robot.max_health);
         } else {
             ImFormatStringToTempBuffer(&text_begin, &text_end, "-");
         }
         ImVec2 health_size = ImGui::CalcTextSize(text_begin, text_end);
         float health_text_y = robot_bar_bottom + 2;
         draw_list->AddText(ImVec2(bar_left + (blue_robot_bar_item_width - health_size.x) / 2, health_text_y), IM_COL32(255, 255, 255, 255), text_begin, text_end);
-        // 显示允许发弹量
-        ImFormatStringToTempBuffer(&text_begin, &text_end, "弹药:%d", robot.bullets);
+        if (!is_red_team || robot.bullets > 0) {
+            ImFormatStringToTempBuffer(&text_begin, &text_end, "弹:%d", robot.bullets);
+        } else {
+            ImFormatStringToTempBuffer(&text_begin, &text_end, "弹:-");
+        }
         ImVec2 bullets_size = ImGui::CalcTextSize(text_begin, text_end);
         draw_list->AddText(ImVec2(bar_left + (blue_robot_bar_item_width - bullets_size.x) / 2, health_text_y + health_size.y + 1), IM_COL32(200, 200, 200, 255), text_begin, text_end);
     }

@@ -46,20 +46,17 @@ struct State {
     std::optional<TechCoreMotionStateSync> tech_core_motion_state_sync;
     std::optional<RobotPerformanceSelectionSync> robot_performance_selection_sync;
     std::chrono::steady_clock::time_point last_received_robot_performance_selection_sync;
-    std::optional<DeployModeStatusSync> deploy_mode_status_sync;
     std::optional<RuneStatusSync> rune_status_sync;
     std::optional<SentryStatusSync> sentry_status_sync;
     std::optional<DartSelectTargetStatusSync> dart_select_target_status_sync;
     std::optional<SentryCtrlResult> sentry_ctrl_result;
-    std::optional<AirSupportStatusSync> air_support_status_sync;
-    AirSupportCustomControlState air_support_custom_control;
     std::optional<std::chrono::steady_clock::time_point> last_custom_control_publish_time;
 
     // 自定义状态
     bool auto_aim = false;
     bool gyro = false;
 
-    // 机器人状态：英雄，工程，步兵x3，无人机，哨兵，飞镖，雷达
+    // 机器人状态（按 robot_id - 1 索引；RM27 活跃地面单位：0=重装(1), 2=步兵(3), 3=步兵(4), 6=哨兵(7)）
     RobotStatus red_robots[9];
     RobotStatus blue_robots[9];
 
@@ -107,7 +104,3 @@ void AppendVehicleLog(State &state, int type, const std::string &text);
 void AppendSystemLog(State &state, int type, const std::string &text);
 
 std::string GetRobotName(const std::string &robot_id);
-
-const char *GetAirSupportStatusName(uint32_t airsupport_status);
-
-const char *GetAirSupportShooterStatusName(uint32_t shooter_status);

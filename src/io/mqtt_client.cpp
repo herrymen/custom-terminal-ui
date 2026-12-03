@@ -305,12 +305,11 @@ namespace RoboGo::io {
                         {"CustomByteBlock", async_mqtt::qos::at_most_once},
                         {"TechCoreMotionStateSync", async_mqtt::qos::at_most_once},
                         {"RobotPerformanceSelectionSync", async_mqtt::qos::at_most_once},
-                        {"DeployModeStatusSync", async_mqtt::qos::at_most_once},
                         {"RuneStatusSync", async_mqtt::qos::at_most_once},
                         {"SentryStatusSync", async_mqtt::qos::at_most_once},
                         {"DartSelectTargetStatusSync", async_mqtt::qos::at_most_once},
-                        {"SentryCtrlResult", async_mqtt::qos::at_most_once},
-                        {"AirSupportStatusSync", async_mqtt::qos::at_most_once}};
+                        {"SentryCtrlResult", async_mqtt::qos::at_most_once}};
+                const auto topic_count = sub_entry.size();
                 co_await RunMqttOperationWithTimeout(*client,
                                                      peer,
                                                      "subscribe",
@@ -321,7 +320,7 @@ namespace RoboGo::io {
                                                                          async_mqtt::force_move(sub_entry)},
                                                                  boost::asio::use_awaitable);
                                                      });
-                SPDLOG_INFO("MQTT话题订阅成功 peer={} topic_count={}", peer, 25);
+                SPDLOG_INFO("MQTT话题订阅成功 peer={} topic_count={}", peer, topic_count);
                 connection_state.store(ConnectionState::Connected, std::memory_order_release);
 
                 // 检查在订阅过程中是否已经更新了客户端ID

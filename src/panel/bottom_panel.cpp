@@ -59,42 +59,8 @@ void ShowBottomPanel(const State &state) {
                 }
             }
 
-            status_lines.push_back({"工程装配状态: " + status_text, ImVec4(0.3f, 0.8f, 1.0f, 1.0f)});
+            status_lines.push_back({"重装装配状态: " + status_text, ImVec4(0.3f, 0.8f, 1.0f, 1.0f)});
         }
-    }
-
-    if (state.air_support_status_sync.has_value()) {
-        const auto &sync = *state.air_support_status_sync;
-        std::string air_support_text = "空中支援: ";
-        air_support_text += GetAirSupportStatusName(sync.airsupport_status());
-        air_support_text += " | 免费剩余 ";
-        air_support_text += std::to_string(sync.left_time());
-        air_support_text += "s | 激光";
-        air_support_text += (sync.is_being_targeted() != 0 ? "照射中" : "未照射");
-        air_support_text += " | 发射机构";
-        air_support_text += GetAirSupportShooterStatusName(sync.shooter_status());
-        if (sync.cost_coins() > 0) {
-            air_support_text += " | 已花费 ";
-            air_support_text += std::to_string(sync.cost_coins());
-            air_support_text += " 金币";
-        }
-
-        ImVec4 color = ImVec4(0.7f, 0.75f, 0.85f, 1.0f);
-        if (sync.is_being_targeted() != 0 || sync.shooter_status() == 0 || sync.shooter_status() == 2) {
-            color = ImVec4(1.0f, 0.55f, 0.25f, 1.0f);
-        } else if (sync.airsupport_status() == 1) {
-            color = ImVec4(0.2f, 0.85f, 1.0f, 1.0f);
-        }
-        status_lines.push_back({std::move(air_support_text), color});
-    }
-
-    const uint8_t air_support_counter_countdown =
-            GetAirSupportCounterCooldownByte(state.air_support_custom_control, std::chrono::steady_clock::now());
-    if (air_support_counter_countdown != kInactiveAirSupportCounterCooldown) {
-        std::string counter_text = "空中支援反制倒计时: ";
-        counter_text += std::to_string(air_support_counter_countdown);
-        counter_text += "s";
-        status_lines.push_back({std::move(counter_text), ImVec4(1.0f, 0.78f, 0.25f, 1.0f)});
     }
 
     size_t line_count = std::max<size_t>(1, status_lines.size());

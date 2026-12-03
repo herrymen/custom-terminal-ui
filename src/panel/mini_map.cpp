@@ -5,6 +5,8 @@ namespace {
 
 constexpr float kMapWidth = 280.0f;
 constexpr float kMapHeight = 150.0f;
+constexpr float kRadarMapWidthCm = 2800.0f;
+constexpr float kRadarMapHeightCm = 1500.0f;
 
 constexpr ImU32 kTeamRedColor = IM_COL32(250, 63, 64, 255);
 constexpr ImU32 kTeamBlueColor = IM_COL32(3, 187, 245, 255);
@@ -124,13 +126,13 @@ void ShowMiniMap(const State &state,
     if (team_known && state.radar_info_to_client.has_value()) {
         const auto &radar_info = *state.radar_info_to_client;
 
-        // robots_info 按顺序：对方 1,2,3,4,6,7 号 (索引 0-5)，己方 1,2,3,4,6,7 号 (索引 6-11)
-        // 如果己方是红方，则对方是蓝方(100+)，如果己方是蓝方，则对方是红方(1-99)
-        const std::array<uint32_t, 12> robot_ids = is_red_team
-            ? std::array<uint32_t, 12>{101, 102, 103, 104, 106, 107, 1, 2, 3, 4, 6, 7}  // 红方视角：对方蓝方在前，己方红方在后
-            : std::array<uint32_t, 12>{1, 2, 3, 4, 6, 7, 101, 102, 103, 104, 106, 107}; // 蓝方视角：对方红方在前，己方蓝方在后
+        // RM27 robots_info 顺序（8 台）：对方 1,3,4,7 号 (索引 0-3)，己方 1,3,4,7 号 (索引 4-7)
+        const std::array<uint32_t, 8> robot_ids = is_red_team
+            ? std::array<uint32_t, 8>{101, 103, 104, 107, 1, 3, 4, 7}  // 红方视角：对方蓝方在前，己方红方在后
+            : std::array<uint32_t, 8>{1, 3, 4, 7, 101, 103, 104, 107}; // 蓝方视角：对方红方在前，己方蓝方在后
 
-        for (int i = 0; i < radar_info.robots_info_size(); ++i) {
+        const int robot_count = std::min<int>(radar_info.robots_info_size(), static_cast<int>(robot_ids.size()));
+        for (int i = 0; i < robot_count; ++i) {
             const auto &robot_info = radar_info.robots_info(i);
             uint32_t robot_id = robot_ids[i];
 
@@ -139,8 +141,8 @@ void ShowMiniMap(const State &state,
                 continue;
             }
 
-            float screen_x = map_min.x + static_cast<float>(robot_info.target_pos_x()) / kMapWidth * map_content_width;
-            float screen_y = map_min.y + static_cast<float>(robot_info.target_pos_y()) / kMapHeight * map_content_height;
+            float screen_x = map_min.x + std::clamp(static_cast<float>(robot_info.target_pos_x()) / kRadarMapWidthCm, 0.0f, 1.0f) * map_content_width;
+            float screen_y = map_min.y + std::clamp(static_cast<float>(robot_info.target_pos_y()) / kRadarMapHeightCm, 0.0f, 1.0f) * map_content_height;
 
             ImU32 unit_color = robot_id < 100 ? kTeamRedColor : kTeamBlueColor;
             ImU32 unit_fill_color = robot_id < 100 ? kTeamRedFillColor : kTeamBlueFillColor;

@@ -18,7 +18,7 @@ using RoboGo::panel::ScopedTitledPanel;
 using RoboGo::panel::ShowPanelRow;
 
 constexpr std::array<const char *, 2> kLoginTeamNames = {"红队", "蓝队"};
-constexpr std::array<const char *, 5> kLoginRobotNames = {"英雄", "工程", "3号步兵", "4号步兵", "云台手"};
+constexpr std::array<const char *, 4> kLoginRobotNames = {"重装", "3号步兵", "4号步兵", "指挥手"};
 constexpr float kLoginStatusGap = 4.0f;
 constexpr float kLoginSectionGap = 8.0f;
 constexpr float kLoginTargetGap = 10.0f;
@@ -30,9 +30,9 @@ constexpr float kMouseSensitivityTopGap = 8.0f;
 constexpr float kLoginPanelBottomPadding = 12.0f;
 constexpr std::string_view kDefaultMqttPort = "3333";
 
-constexpr std::array<std::array<int, 5>, 2> kLoginRobotIds = {{
-        {1, 2, 3, 4, 6},
-        {101, 102, 103, 104, 106},
+constexpr std::array<std::array<int, 4>, 2> kLoginRobotIds = {{
+        {1, 3, 4, 6},
+        {101, 103, 104, 106},
 }};
 
 constexpr std::array<const char *, 5> kDartTargetNames = {
@@ -106,23 +106,15 @@ bool ButtonWithTooltip(const char *label, const std::string &valid_tooltip, cons
     return is_clicked;
 }
 
-void SendAirSupportCommand(RoboGo::io::MqttClient &mqtt_client, uint32_t command_id) {
-    AirSupportCommand air_support_command;
-    air_support_command.set_command_id(command_id);
-    PublishProto(mqtt_client, "AirSupportCommand", air_support_command, true);
-}
-
 struct StartPanelVisibility {
     bool show_ammo_panel = false;
     bool show_recover_panel = false;
     bool show_revive_panel = false;
-    bool show_deploy_panel = false;
     bool show_assembly_panel = false;
     bool show_marker_panel = false;
     bool show_performance_panel = false;
     bool show_dart_panel = false;
-    bool show_air_support_panel = false;
-    bool is_hero = false;
+    bool is_heavy = false;
     bool show_robot_performance_options = false;
     bool show_sentry_performance_option = false;
 };
@@ -216,12 +208,6 @@ const ButtonStyle kAssemblyButtonStyle = {
         ImVec4(0.2f, 0.7f, 0.9f, 1.0f),
 };
 
-const ButtonStyle kDeployButtonStyle = {
-        ImVec4(0.7f, 0.3f, 1.0f, 0.8f),
-        ImVec4(0.8f, 0.4f, 1.0f, 1.0f),
-        ImVec4(0.6f, 0.2f, 0.9f, 1.0f),
-};
-
 const ButtonStyle kRecoverButtonStyle = {
         ImVec4(1.0f, 0.3f, 0.3f, 0.8f),
         ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
@@ -244,12 +230,6 @@ const ButtonStyle kDartButtonStyle = {
         ImVec4(1.0f, 0.4f, 0.8f, 0.8f),
         ImVec4(1.0f, 0.5f, 0.9f, 1.0f),
         ImVec4(0.9f, 0.3f, 0.7f, 1.0f),
-};
-
-const ButtonStyle kAirSupportButtonStyle = {
-        ImVec4(0.2f, 0.85f, 1.0f, 0.8f),
-        ImVec4(0.3f, 0.9f, 1.0f, 1.0f),
-        ImVec4(0.15f, 0.7f, 0.9f, 1.0f),
 };
 
 const ButtonStyle kEnterGameButtonStyle = {
@@ -360,56 +340,6 @@ ButtonFeedback GetDartLaunchFeedback(const State &state) {
         return MakeDisabledFeedback("闸门未开启");
     }
     return {};
-}
-
-ButtonFeedback GetFreeAirSupportFeedback(const State &state) {
-    if (!state.air_support_status_sync.has_value()) {
-        return MakeDisabledFeedback("无法获取空中支援状态");
-    }
-    const auto &sync = *state.air_support_status_sync;
-    if (sync.airsupport_status() == 1) {
-        return MakeDisabledFeedback("当前正在空中支援");
-    }
-    if (sync.left_time() == 0) {
-        return MakeDisabledFeedback("当前没有可用的免费空中支援时长");
-    }
-    return {};
-}
-
-ButtonFeedback GetPaidAirSupportFeedback(const State &state) {
-    if (!state.air_support_status_sync.has_value()) {
-        return MakeDisabledFeedback("无法获取空中支援状态");
-    }
-    const auto &sync = *state.air_support_status_sync;
-    if (sync.airsupport_status() == 1) {
-        return MakeDisabledFeedback("当前正在空中支援");
-    }
-
-    ButtonFeedback feedback;
-    feedback.valid_tooltip = sync.left_time() > 0 ? "若仍有免费时长，将优先使用免费时长" : "发起付费空中支援";
-    return feedback;
-}
-
-ButtonFeedback GetCancelAirSupportFeedback(const State &state) {
-    if (!state.air_support_status_sync.has_value()) {
-        return MakeDisabledFeedback("无法获取空中支援状态");
-    }
-    if (state.air_support_status_sync->airsupport_status() != 1) {
-        return MakeDisabledFeedback("当前未进行空中支援");
-    }
-    return {};
-}
-
-ButtonFeedback GetReleaseAirSupportCountermeasureFeedback(const State &state) {
-    if (!state.air_support_status_sync.has_value()) {
-        return MakeDisabledFeedback("无法获取空中支援状态");
-    }
-    if (state.air_support_status_sync->shooter_status() != 2) {
-        return MakeDisabledFeedback("当前发射机构不可解除反制");
-    }
-    ButtonFeedback feedback;
-    feedback.valid_tooltip = "花费金币解除空中机器人发射机构反制";
-    return feedback;
 }
 
 ScopedStyle MakeEnterGameButtonStyle() {
@@ -627,12 +557,6 @@ void SendAssemblyCommand(RoboGo::io::MqttClient &mqtt_client, uint32_t difficult
     PublishProto(mqtt_client, "AssemblyCommand", assembly_command, true);
 }
 
-void SendDeployModeCommand(RoboGo::io::MqttClient &mqtt_client, uint32_t mode) {
-    HeroDeployModeEventCommand hero_deploy_mode_event_command;
-    hero_deploy_mode_event_command.set_mode(mode);
-    PublishProto(mqtt_client, "HeroDeployModeEventCommand", hero_deploy_mode_event_command, true);
-}
-
 void SendPerformanceSelection(RoboGo::io::MqttClient &mqtt_client, PerformancePanelState &performance_state) {
     performance_state.ignore_remote_sync_until = std::chrono::steady_clock::now() + kPerformanceSelectionRemoteSyncIgnoreDuration;
     RobotPerformanceSelectionCommand performance_command;
@@ -770,7 +694,8 @@ void ShowLoginTeamSelection(TeamRobotSelectionState &selection_state) {
 
 void ShowLoginRobotSelection(TeamRobotSelectionState &selection_state) {
     const float button_gap = ImGui::GetStyle().ItemSpacing.x;
-    const float button_width = (ImGui::GetContentRegionAvail().x - button_gap * 4.0f) / 5.0f;
+    const auto robot_count = static_cast<float>(kLoginRobotNames.size());
+    const float button_width = (ImGui::GetContentRegionAvail().x - button_gap * (robot_count - 1.0f)) / robot_count;
     const float button_height = kLoginRobotButtonHeight * ImGui::GetScale();
 
     ImGui::TextDisabled("机器人");
@@ -851,17 +776,16 @@ StartPanelVisibility GetStartPanelVisibility(const State &state) {
     uint32_t current_robot_id = GetCurrentRobotId(state);
     StartPanelVisibility visibility;
     visibility.show_ammo_panel = IsOneOf(current_robot_id, 1, 3, 4, 101, 103, 104);
-    visibility.show_recover_panel = IsOneOf(current_robot_id, 1, 2, 3, 4, 101, 103, 104);
-    visibility.show_revive_panel = IsOneOf(current_robot_id, 1, 2, 3, 4, 101, 102, 103, 104);
-    visibility.show_deploy_panel = IsOneOf(current_robot_id, 1, 101);
-    visibility.show_assembly_panel = IsOneOf(current_robot_id, 2, 102);
+    visibility.show_recover_panel = IsOneOf(current_robot_id, 1, 3, 4, 101, 103, 104);
+    visibility.show_revive_panel = IsOneOf(current_robot_id, 1, 3, 4, 101, 103, 104);
+    // RM27: 重装 (1/101) 承担科技核心装配与 42mm 发射机构
+    visibility.show_assembly_panel = IsOneOf(current_robot_id, 1, 101);
     visibility.show_marker_panel = IsOneOf(current_robot_id, 6, 106);
     visibility.show_robot_performance_options = IsOneOf(current_robot_id, 1, 3, 4, 101, 103, 104);
     visibility.show_sentry_performance_option = IsOneOf(current_robot_id, 6, 106);
     visibility.show_performance_panel = visibility.show_robot_performance_options || visibility.show_sentry_performance_option;
     visibility.show_dart_panel = visibility.show_marker_panel;
-    visibility.show_air_support_panel = visibility.show_marker_panel;
-    visibility.is_hero = IsOneOf(current_robot_id, 1, 101);
+    visibility.is_heavy = IsOneOf(current_robot_id, 1, 101);
     return visibility;
 }
 
@@ -908,60 +832,15 @@ void ShowDartPanel(const State &state, RoboGo::io::MqttClient &mqtt_client, floa
     }
 }
 
-void ShowAirSupportPanel(const State &state, RoboGo::io::MqttClient &mqtt_client, float panel_width) {
-    ScopedTitledPanel air_support_panel("AirSupportPanel", panel_width, "空中支援", ImVec4(0.2f, 0.85f, 1.0f, 1.0f));
-
-    if (state.air_support_status_sync.has_value()) {
-        const auto &sync = *state.air_support_status_sync;
-        ImGui::Text("当前状态: %s", GetAirSupportStatusName(sync.airsupport_status()));
-        ImGui::Text("免费剩余: %u秒", sync.left_time());
-        ImGui::SameLine();
-        ImGui::Text("已花费: %u", sync.cost_coins());
-        ImGui::Text("照射状态: %s", sync.is_being_targeted() != 0 ? "被照射" : "未被照射");
-        ImGui::SameLine();
-        ImGui::Text("发射机构: %s", GetAirSupportShooterStatusName(sync.shooter_status()));
-    } else {
-        ImGui::TextDisabled("当前状态: 等待同步");
-        ImGui::TextDisabled("免费剩余: 未知");
-        ImGui::TextDisabled("照射状态: 未知");
-    }
-
-    ImGui::Spacing();
-
-    ScopedStyle air_support_button_style = MakeButtonStyle(kAirSupportButtonStyle);
-
-    ButtonFeedback free_feedback = GetFreeAirSupportFeedback(state);
-    ButtonFeedback paid_feedback = GetPaidAirSupportFeedback(state);
-    ButtonFeedback cancel_feedback = GetCancelAirSupportFeedback(state);
-    ButtonFeedback release_feedback = GetReleaseAirSupportCountermeasureFeedback(state);
-
-    if (ButtonWithTooltip("免费呼叫", free_feedback.valid_tooltip, free_feedback.disabled_reason)) {
-        SendAirSupportCommand(mqtt_client, 1);
-    }
-    ImGui::SameLine();
-    if (ButtonWithTooltip("付费呼叫", paid_feedback.valid_tooltip, paid_feedback.disabled_reason)) {
-        SendAirSupportCommand(mqtt_client, 2);
-    }
-    ImGui::SameLine();
-    if (ButtonWithTooltip("取消呼叫", cancel_feedback.valid_tooltip, cancel_feedback.disabled_reason)) {
-        SendAirSupportCommand(mqtt_client, 0);
-    }
-    if (ButtonWithTooltip("解除反制", release_feedback.valid_tooltip, release_feedback.disabled_reason)) {
-        SendAirSupportCommand(mqtt_client, 3);
-    }
-}
-
-void ShowDartAndAirSupportRow(const State &state,
-                              RoboGo::io::MqttClient &mqtt_client,
-                              bool show_dart_panel,
-                              bool show_air_support_panel) {
-    ShowPanelRow("DartAirSupportRow", 6.0f, {
+void ShowDartRow(const State &state,
+                 RoboGo::io::MqttClient &mqtt_client,
+                 bool show_dart_panel) {
+    ShowPanelRow("DartRow", 6.0f, {
             {.visible = show_dart_panel, .render = [&](float width) { ShowDartPanel(state, mqtt_client, width); }},
-            {.visible = show_air_support_panel, .render = [&](float width) { ShowAirSupportPanel(state, mqtt_client, width); }},
     });
 }
 
-void ShowAmmoPanel(const State &state, RoboGo::io::MqttClient &mqtt_client, float panel_width, bool is_hero) {
+void ShowAmmoPanel(const State &state, RoboGo::io::MqttClient &mqtt_client, float panel_width, bool is_heavy) {
     ScopedTitledPanel ammo_panel("AmmoPanel", panel_width, "弹药兑换", ImVec4(0.3f, 1.0f, 0.3f, 1.0f));
 
     AmmoPanelState &ammo_panel_state = GetAmmoPanelState();
@@ -974,13 +853,14 @@ void ShowAmmoPanel(const State &state, RoboGo::io::MqttClient &mqtt_client, floa
 
     ImGui::Spacing();
 
-    ButtonFeedback ammo_feedback = GetAmmoExchangeFeedback(state, is_valid_ammo, ammo, is_hero);
-    ButtonFeedback remote_ammo_feedback = GetRemoteAmmoExchangeFeedback(state, is_valid_ammo, ammo, is_hero);
+    ButtonFeedback ammo_feedback = GetAmmoExchangeFeedback(state, is_valid_ammo, ammo, is_heavy);
+    ButtonFeedback remote_ammo_feedback = GetRemoteAmmoExchangeFeedback(state, is_valid_ammo, ammo, is_heavy);
 
     {
         ScopedStyle ammo_button_style = MakeButtonStyle(kPrimaryButtonStyle);
         if (ButtonWithTooltip("兑换允许发弹量", ammo_feedback.valid_tooltip, ammo_feedback.disabled_reason)) {
-            SendCommonCommand(mqtt_client, is_hero ? 1 : 2, static_cast<uint32_t>(ammo));
+            // CommonCommand: 1=兑换17mm发弹量, 2=兑换42mm发弹量
+            SendCommonCommand(mqtt_client, is_heavy ? 2 : 1, static_cast<uint32_t>(ammo));
         }
         ImGui::SameLine();
         if (ButtonWithTooltip("远程兑换", remote_ammo_feedback.valid_tooltip, remote_ammo_feedback.disabled_reason)) {
@@ -990,7 +870,7 @@ void ShowAmmoPanel(const State &state, RoboGo::io::MqttClient &mqtt_client, floa
 }
 
 void ShowAssemblyPanel(const State &state, RoboGo::io::MqttClient &mqtt_client, float panel_width) {
-    ScopedTitledPanel assembly_panel("AssemblyPanel", panel_width, "装配控制", ImVec4(0.3f, 0.8f, 1.0f, 1.0f));
+    ScopedTitledPanel assembly_panel("AssemblyPanel", panel_width, "重装装配控制", ImVec4(0.3f, 0.8f, 1.0f, 1.0f));
 
     AssemblyPanelState &assembly_panel_state = GetAssemblyPanelState();
     bool is_valid_assembly_difficulty = false;
@@ -1006,7 +886,8 @@ void ShowAssemblyPanel(const State &state, RoboGo::io::MqttClient &mqtt_client, 
         ScopedStyle assembly_button_style = MakeButtonStyle(kAssemblyButtonStyle);
         ImGui::BeginDisabled(!state.tech_core_motion_state_sync.has_value() || state.tech_core_motion_state_sync.value().basic_state() == 1);
         if (ImGui::Button("取消装配")) {
-            SendAssemblyCommand(mqtt_client, 0, 0);
+            // RM27 AssemblyCommand.operation: 0=开始兑换, 1=确认装配, 2=取消装配
+            SendAssemblyCommand(mqtt_client, 0, 2);
         }
         ImGui::EndDisabled();
 
@@ -1017,20 +898,6 @@ void ShowAssemblyPanel(const State &state, RoboGo::io::MqttClient &mqtt_client, 
             SendAssemblyCommand(mqtt_client, static_cast<uint32_t>(assembly_difficulty), 1);
         }
         ImGui::EndDisabled();
-    }
-}
-
-void ShowDeployPanel(const State &state, RoboGo::io::MqttClient &mqtt_client, float panel_width) {
-    ScopedTitledPanel deploy_panel("DeployPanel", panel_width, "部署模式", ImVec4(0.7f, 0.3f, 1.0f, 1.0f));
-
-    bool has_deploy_mode_status = state.deploy_mode_status_sync.has_value();
-    const char *label = !has_deploy_mode_status ? "进入/退出部署模式" : state.deploy_mode_status_sync->status() == 0 ? "进入部署模式" : "退出部署模式";
-    const char *disabled_reason = has_deploy_mode_status ? nullptr : "无法获取当前是否进入了部署模式";
-    {
-        ScopedStyle deploy_button_style = MakeButtonStyle(kDeployButtonStyle);
-        if (ButtonWithTooltip(label, "", disabled_reason)) {
-            SendDeployModeCommand(mqtt_client, state.deploy_mode_status_sync->status() == 0 ? 1 : 0);
-        }
     }
 }
 
@@ -1097,7 +964,6 @@ void ShowMarkerPanel(float panel_width) {
 void ShowPerformancePanel(const State &state,
                           RoboGo::io::MqttClient &mqtt_client,
                           float panel_width,
-                          bool is_hero,
                           bool show_robot_performance_options,
                           bool show_sentry_performance_option) {
     ScopedTitledPanel performance_panel("PerformancePanel", panel_width, "性能选择", ImVec4(0.3f, 0.8f, 1.0f, 1.0f));
@@ -1109,17 +975,9 @@ void ShowPerformancePanel(const State &state,
     float offset_from_start_x1 = ImGui::CalcTextSize("发射机构:").x + 10 * ImGui::GetScale();
     float offset_from_start_x2 = offset_from_start_x1 + 150 * ImGui::GetScale();
     if (show_robot_performance_options) {
-        if (is_hero) {
-            is_send |= ShowLabeledRadioPair("发射机构:", offset_from_start_x1, offset_from_start_x2, "近战优先##shooter3", 3, "远程优先##shooter4", 4, performance_panel_state.shooter);
-        } else {
-            is_send |= ShowLabeledRadioPair("发射机构:", offset_from_start_x1, offset_from_start_x2, "冷却优先##shooter1", 1, "爆发优先##shooter2", 2, performance_panel_state.shooter);
-        }
-
-        if (is_hero) {
-            is_send |= ShowLabeledRadioPair("底盘:", offset_from_start_x1, offset_from_start_x2, "近战优先##chassis3", 3, "远程优先##chassis4", 4, performance_panel_state.chassis);
-        } else {
-            is_send |= ShowLabeledRadioPair("底盘:", offset_from_start_x1, offset_from_start_x2, "血量优先##chassis1", 1, "功率优先##chassis2", 2, performance_panel_state.chassis);
-        }
+        // RM27: 1=冷却优先 / 2=爆发优先, 1=血量优先 / 2=功率优先
+        is_send |= ShowLabeledRadioPair("发射机构:", offset_from_start_x1, offset_from_start_x2, "冷却优先##shooter1", 1, "爆发优先##shooter2", 2, performance_panel_state.shooter);
+        is_send |= ShowLabeledRadioPair("底盘:", offset_from_start_x1, offset_from_start_x2, "血量优先##chassis1", 1, "功率优先##chassis2", 2, performance_panel_state.chassis);
     }
 
     if (show_sentry_performance_option) {
@@ -1131,13 +989,12 @@ void ShowPerformancePanel(const State &state,
     }
 }
 
-void ShowAmmoAssemblyDeployRow(const State &state,
-                               RoboGo::io::MqttClient &mqtt_client,
-                               const StartPanelVisibility &visibility) {
-    ShowPanelRow("AmmoAssemblyDeployRow", 4.0f, {
-            {.visible = visibility.show_ammo_panel, .render = [&](float width) { ShowAmmoPanel(state, mqtt_client, width, visibility.is_hero); }},
+void ShowAmmoAssemblyRow(const State &state,
+                         RoboGo::io::MqttClient &mqtt_client,
+                         const StartPanelVisibility &visibility) {
+    ShowPanelRow("AmmoAssemblyRow", 4.0f, {
+            {.visible = visibility.show_ammo_panel, .render = [&](float width) { ShowAmmoPanel(state, mqtt_client, width, visibility.is_heavy); }},
             {.visible = visibility.show_assembly_panel, .render = [&](float width) { ShowAssemblyPanel(state, mqtt_client, width); }},
-            {.visible = visibility.show_deploy_panel, .render = [&](float width) { ShowDeployPanel(state, mqtt_client, width); }},
     });
 }
 
@@ -1159,7 +1016,6 @@ void ShowMarkerPerformanceRow(const State &state,
                  ShowPerformancePanel(state,
                                       mqtt_client,
                                       width,
-                                      visibility.is_hero,
                                       visibility.show_robot_performance_options,
                                       visibility.show_sentry_performance_option);
              }},
@@ -1228,10 +1084,10 @@ void StartPanel(const State &state, RoboGo::io::MqttClient &mqtt_client) {
 
     if (is_logged_in) {
         const StartPanelVisibility visibility = GetStartPanelVisibility(state);
-        ShowAmmoAssemblyDeployRow(state, mqtt_client, visibility);
+        ShowAmmoAssemblyRow(state, mqtt_client, visibility);
         ShowRecoverReviveRow(state, mqtt_client, visibility);
         ShowMarkerPerformanceRow(state, mqtt_client, visibility);
-        ShowDartAndAirSupportRow(state, mqtt_client, visibility.show_dart_panel, visibility.show_air_support_panel);
+        ShowDartRow(state, mqtt_client, visibility.show_dart_panel);
     }
     ShowMouseSensitivityRow();
     ShowPrimaryActionButton(mqtt_client);

@@ -102,6 +102,11 @@ void ShowRobotStatusPanel(const State &state) {
     ImGui::TextColored(is_ooc ? on_col : off_col, "脱战");
     ImGui::SameLine();
     ImGui::TextColored(can_remote ? on_col : off_col, "可远补");
+    if (is_heavy && state.robot_module_status.has_value()) {
+        const bool has_42mm_perm = state.robot_module_status->modular_42mm() == 1;
+        ImGui::SameLine();
+        ImGui::TextColored(has_42mm_perm ? on_col : off_col, "42mm权限");
+    }
     ImGui::Spacing();
 
     // 7. 关键模块离线告警（按 RM27 去掉激光检测）

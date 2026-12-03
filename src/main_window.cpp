@@ -21,18 +21,6 @@ namespace {
         return std::nullopt;
     }
 
-    std::optional<uint8_t> ParseByteParam(const std::string &param) {
-        try {
-            size_t parsed_size = 0;
-            const unsigned long value = std::stoul(param, &parsed_size, 10);
-            if (parsed_size == param.size() && value <= std::numeric_limits<uint8_t>::max()) {
-                return static_cast<uint8_t>(value);
-            }
-        } catch (const std::exception &) {
-        }
-        return std::nullopt;
-    }
-
     void AppendLogBuffer(State &state, std::vector<LogEntry> &buffer, int type, const std::string &text) {
         LogEntry log_entry;
         time_t now = time(nullptr);
@@ -75,27 +63,6 @@ namespace {
             return ImVec2(available_size.x, available_size.x / image_aspect);
         }
         return ImVec2(available_size.y * image_aspect, available_size.y);
-    }
-
-    constexpr float kHeroRulerSpacingPx = 200.0f;
-    constexpr ImU32 kRulerLineColor = IM_COL32(180, 80, 255, 120);
-    constexpr ImU32 kRulerLabelColor = IM_COL32(255, 255, 255, 180);
-
-    void DrawHeroRulerLines(ImDrawList *draw_list,
-                            const ImVec2 &image_min,
-                            const ImVec2 &image_max,
-                            const ImVec2 &video_size,
-                            float spacing_px) {
-        if (video_size.y <= 0.0f) return;
-        const float scale_y = (image_max.y - image_min.y) / video_size.y;
-        for (int i = 1;; ++i) {
-            const float screen_y = image_min.y + i * spacing_px * scale_y;
-            if (screen_y >= image_max.y) break;
-            draw_list->AddLine(ImVec2(image_min.x, screen_y), ImVec2(image_max.x, screen_y),
-                               kRulerLineColor, 1.0f);
-            const std::string label = std::to_string(static_cast<int>(i * spacing_px));
-            draw_list->AddText(ImVec2(image_min.x + 4.0f, screen_y + 2.0f), kRulerLabelColor, label.c_str());
-        }
     }
 
 }// namespace
@@ -160,18 +127,6 @@ bool ShowMainWindow(const State &state,
             draw_list->AddImage(background_video_texture_ref, main_image_min, main_image_max, ImVec2(0, 0), ImVec2(1, 1));
         } else {
             draw_list->AddImage(background_video_texture_ref, ImVec2(0, 0), viewport->Size, ImVec2(0, 0), ImVec2(1, 1));
-        }
-    }
-    {
-        const uint32_t robot_id = state.robot_static_status.has_value()
-                                          ? state.robot_static_status->robot_id() : 0;
-        const bool is_hero = (robot_id == 1 || robot_id == 101);
-        const bool is_deploy_mode = state.deploy_mode_status_sync.has_value()
-                                    && state.deploy_mode_status_sync->status() == 1;
-        if (is_hero && is_deploy_mode && background_video_display_ready) {
-            DrawHeroRulerLines(ImGui::GetBackgroundDrawList(),
-                               main_image_min, main_image_max,
-                               background_video_size, kHeroRulerSpacingPx);
         }
     }
 
@@ -305,10 +260,7 @@ void PublishCustomControlIfDue(State &state, RoboGo::io::MqttClient &mqtt_client
     static uint8_t debug_increment_counter = 0;
     const uint8_t current_debug_counter = debug_increment_counter;
     debug_increment_counter = static_cast<uint8_t>(debug_increment_counter + 1);
-    auto data = BuildCustomControlPayload(enemy_health,
-                                          state.air_support_custom_control,
-                                          current_debug_counter,
-                                          now);
+    auto data = BuildCustomControlPayload(enemy_health, current_debug_counter);
 
     CustomControl custom_control;
     custom_control.set_data(std::string(data.begin(), data.end()));
@@ -317,25 +269,12 @@ void PublishCustomControlIfDue(State &state, RoboGo::io::MqttClient &mqtt_client
         mqtt_client.publish("CustomControl", serialized);
         state.last_custom_control_publish_time = now;
     }
-    SPDLOG_INFO("空中支援呼叫数据: 是否呼叫={}", data[kCustomControlAirSupportCallOffset]);
-    if (state.air_support_custom_control.previous_counter_remaining.has_value()) {
-        SPDLOG_INFO("空中支援反制次数数据: 剩余反制次数={}",
-                    *state.air_support_custom_control.previous_counter_remaining);
-    } else {
-        SPDLOG_INFO("空中支援反制次数数据: 剩余反制次数=unknown");
-    }
-    if (data[kCustomControlCounterCooldownOffset] != kInactiveAirSupportCounterCooldown) {
-        SPDLOG_INFO("空中支援反制45s倒计时: 剩余={}s", data[kCustomControlCounterCooldownOffset]);
-    }
-    SPDLOG_INFO("CustomControl 已发出: 英雄={} 工程={} 步兵3={} 步兵4={} 哨兵={} 空中支援={} 反制倒计时={} 计数器={}",
-                enemy_health[0],
-                enemy_health[1],
-                enemy_health[2],
-                enemy_health[3],
-                enemy_health[4],
-                data[kCustomControlAirSupportCallOffset],
-                data[kCustomControlCounterCooldownOffset],
-                data[kCustomControlDebugCounterOffset]);
+    SPDLOG_DEBUG("CustomControl 已发出: 重装={} 步兵3={} 步兵4={} 哨兵={} 计数器={}",
+                 enemy_health[0],
+                 enemy_health[1],
+                 enemy_health[2],
+                 enemy_health[3],
+                 data[kCustomControlDebugCounterOffset]);
 }
 
 void HandleMqttMessage(State &state,
@@ -359,15 +298,6 @@ void HandleMqttMessage(State &state,
         GameStatus game_status;
         if (game_status.ParseFromString(payload)) {
             log_parse_success(topic, game_status);
-            constexpr uint32_t kGameStagePlaying = 4;
-            const bool was_playing = state.game_status.has_value()
-                                     && state.game_status->current_stage() == kGameStagePlaying;
-            const bool is_playing = game_status.current_stage() == kGameStagePlaying;
-            if (!was_playing && is_playing) {
-                ResetAirSupportCounterForMatchStart(state.air_support_custom_control);
-                SPDLOG_INFO("比赛开始，空中支援剩余反制次数初始化为{}",
-                            kInitialAirSupportCounterRemaining);
-            }
             state.game_status = game_status;
         } else {
             log_parse_failure(topic);
@@ -378,8 +308,8 @@ void HandleMqttMessage(State &state,
             log_parse_success(topic, global_unit_status);
             state.global_unit_status = global_unit_status;
 
-            // GlobalUnitStatus 同时驱动左右双方血量/弹量面板，并把对方血量打包成
-            // CustomControl 下发给机器人电控使用。
+            // RM27 GlobalUnitStatus.robot_health 数组顺序：
+            // 己方 1(重装), 3(步兵), 4(步兵), 7(哨兵) + 对方 1, 3, 4, 7 (共 8 个)
             const auto &robot_health = global_unit_status.robot_health();
             const auto update_robot_health = [](RobotStatus &robot, uint32_t health) {
                 robot.health = health;
@@ -389,23 +319,12 @@ void HandleMqttMessage(State &state,
             auto robot_health_size = robot_health.size();
             auto half_robot_health_size = robot_health_size / 2;
 
-            // 根据 proto V1.3.0 规范，robot_health 数组顺序：
-            // 己方 1,2,3,4,7 + 对方 1,2,3,4,7 (共10个)
-            // 映射到客户端数组：red_robots/blue_robots[0-8]，其中：
-            // 0=英雄(1), 1=工程(2), 2=步兵(3), 3=步兵(4), 4=废弃步兵(5), 5=无人机(6), 6=哨兵(7), 7=飞镖(8), 8=雷达(9)
-            // 服务器发送的机器人 ID 顺序：1,2,3,4,7 (映射到客户端索引 0,1,2,3,6)
-
-            // 定义服务器发送的机器人 ID 数组（对应的客户端索引）
-            // const int robot_ids[] = {1, 2, 3, 4, 7};  // 服务器发送的机器人 ID
-            const int client_indices[] = {0, 1, 2, 3, 6};// 对应的客户端数组索引
-
-            for (int i = 0; i < half_robot_health_size && i < 5; i++) {
-                // 根据 proto 注释，robot_health 数组顺序固定为「己方在前，对方在后」
-                int self_index = i;
-                int enemy_index = i + half_robot_health_size;
-
-                // 映射到客户端数组的正确索引
-                int client_index = client_indices[i];
+            constexpr std::array<int, 4> kRm27ClientIndices = {0, 2, 3, 6};// 1号重装, 3号步兵, 4号步兵, 7号哨兵
+            const int health_count = std::min<int>(half_robot_health_size, static_cast<int>(kRm27ClientIndices.size()));
+            for (int i = 0; i < health_count; i++) {
+                const int self_index = i;
+                const int enemy_index = i + half_robot_health_size;
+                const int client_index = kRm27ClientIndices[i];
                 if (is_red_team) {
                     update_robot_health(state.red_robots[client_index], robot_health[self_index]);
                     update_robot_health(state.blue_robots[client_index], robot_health[enemy_index]);
@@ -414,41 +333,31 @@ void HandleMqttMessage(State &state,
                     update_robot_health(state.red_robots[client_index], robot_health[enemy_index]);
                 }
             }
+
+            // RM27 GlobalUnitStatus.robot_bullets：己方 1, 3, 4, 7 剩余发弹量（兼容 4 项仅己方或 8 项双方）
             const auto &robot_bullets = global_unit_status.robot_bullets();
-            auto robot_bullets_size = robot_bullets.size();
-            auto half_robot_bullets_size = robot_bullets_size / 2;
-            for (int i = 0; i < half_robot_bullets_size; i++) {
-                int index = i;
-                // 由于官方没有明确说明顺序，以防万一，这里做一些容错处理
-                if (half_robot_bullets_size == 6) {
-                    // 实际顺序
-                    // 1 2 3 4 6 7
-                    if (i >= 4) {
-                        index = i + 1;
-                    }
-                } else if (half_robot_bullets_size == 5) {
-                    // 以防万一
-                    // 1 3 4 6 7
-                    if (i >= 3) {
-                        index = i + 2;
-                    } else if (i >= 1) {
-                        index = i + 1;
+            const int robot_bullets_size = robot_bullets.size();
+            if (robot_bullets_size == 4) {
+                for (int i = 0; i < 4; i++) {
+                    const int client_index = kRm27ClientIndices[i];
+                    if (is_red_team) {
+                        state.red_robots[client_index].bullets = robot_bullets[i];
+                    } else {
+                        state.blue_robots[client_index].bullets = robot_bullets[i];
                     }
                 }
-                int red_index;
-                int blue_index;
-                if (is_red_team) {
-                    red_index = i;
-                    blue_index = i + half_robot_bullets_size;
-                } else {
-                    red_index = i + half_robot_bullets_size;
-                    blue_index = i;
-                }
-                if (red_index < robot_bullets_size) {
-                    state.red_robots[index].bullets = robot_bullets[red_index];
-                }
-                if (blue_index < robot_bullets_size) {
-                    state.blue_robots[index].bullets = robot_bullets[blue_index];
+            } else if (robot_bullets_size >= 8) {
+                const int half_bullets = robot_bullets_size / 2;
+                const int bullets_count = std::min<int>(half_bullets, static_cast<int>(kRm27ClientIndices.size()));
+                for (int i = 0; i < bullets_count; i++) {
+                    const int client_index = kRm27ClientIndices[i];
+                    if (is_red_team) {
+                        state.red_robots[client_index].bullets = robot_bullets[i];
+                        state.blue_robots[client_index].bullets = robot_bullets[i + half_bullets];
+                    } else {
+                        state.blue_robots[client_index].bullets = robot_bullets[i];
+                        state.red_robots[client_index].bullets = robot_bullets[i + half_bullets];
+                    }
                 }
             }
         } else {
@@ -529,36 +438,23 @@ void HandleMqttMessage(State &state,
                     break;
                 }
                 case 5: {
-                    // TODO 暂时不处理
-                    return;
-                    // 己方英雄造成狙击伤害（参数值为累计造成狙击伤害数量）
-                    log_entry.text = "己方英雄累计狙击伤害: " + event.param();
+                    // RM27: 红方前哨站阵地易主
+                    log_entry.text = "红方前哨站阵地易主" + (event.param().empty() ? "" : (": " + event.param()));
                     break;
                 }
                 case 6: {
-                    // TODO 暂时不处理
-                    return;
-                    // 对方英雄造成狙击伤害（参数值为累计造成狙击伤害数量）
-                    log_entry.text = "对方英雄累计狙击伤害: " + event.param();
+                    // RM27: 蓝方前哨站阵地易主
+                    log_entry.text = "蓝方前哨站阵地易主" + (event.param().empty() ? "" : (": " + event.param()));
                     break;
                 }
                 case 7: {
-                    // 对方呼叫空中支援（无参数值）
-                    NoteOpponentAirSupportCalled(state.air_support_custom_control);
-                    log_entry.text = "对方呼叫空中支援";
+                    // RM27: 红方基地阵地易主
+                    log_entry.text = "红方基地阵地易主" + (event.param().empty() ? "" : (": " + event.param()));
                     break;
                 }
                 case 8: {
-                    // 对方空中支援被反制（参数值为己方还剩余的可反制次数）
-                    const std::string &param = event.param();
-                    if (auto remaining = ParseByteParam(param); remaining.has_value()) {
-                        if (NoteAirSupportCounterRemaining(state.air_support_custom_control,
-                                                           *remaining,
-                                                           std::chrono::steady_clock::now())) {
-                            SPDLOG_INFO("空中支援反制45s倒计时开始: 己方剩余反制次数={}", *remaining);
-                        }
-                    }
-                    log_entry.text = "对方空中支援被反制，己方剩余反制次数: " + param;
+                    // RM27: 蓝方基地阵地易主
+                    log_entry.text = "蓝方基地阵地易主" + (event.param().empty() ? "" : (": " + event.param()));
                     break;
                 }
                 case 9: {
@@ -593,9 +489,8 @@ void HandleMqttMessage(State &state,
                     break;
                 }
                 case 11: {
-                    // TODO 暂时不处理
-                    return;
-                    // 基地遭到攻击（无参数值，每次触发存在 5s 内置冷却）
+                    // 基地遭到攻击（每次触发存在 5s 内置冷却）
+                    log_entry.type = 1;
                     log_entry.text = "基地遭到攻击";
                     break;
                 }
@@ -610,12 +505,12 @@ void HandleMqttMessage(State &state,
                     break;
                 }
                 case 14: {
-                    // 装配过程中对方请求四级装配，进入强制退出缓冲期（无参数）
-                    log_entry.text = "装配过程中对方请求四级装配，进入强制退出缓冲期";
+                    // RM27: 重装战亡/装配临时激活缓冲期
+                    log_entry.text = "重装战亡，进入临时激活缓冲期";
                     break;
                 }
                 case 15: {
-                    // 装配结果事件(0 成功，1 拔出，2 超时，3 离开装配区过久，4 工程战亡，5 四级难度未满足完成协作时限，6 主动退出，7 完成装配但结算时未检测到有能量单元，8 缓冲期到期，装配流程强制结束)
+                    // 装配结果事件
                     const std::string &param = event.param();
                     std::string result_name;
                     if (param == "0") result_name = "成功";
@@ -626,7 +521,7 @@ void HandleMqttMessage(State &state,
                     else if (param == "3")
                         result_name = "离开装配区过久";
                     else if (param == "4")
-                        result_name = "工程战亡";
+                        result_name = "重装战亡";
                     else if (param == "5")
                         result_name = "四级难度未满足完成协作时限";
                     else if (param == "6")
@@ -638,6 +533,11 @@ void HandleMqttMessage(State &state,
                     else
                         result_name = "未知结果(" + param + ")";
                     log_entry.text = "装配结果: " + result_name;
+                    break;
+                }
+                case 16: {
+                    // RM27 新增: 重装成功安装 42mm 发射机构
+                    log_entry.text = "重装成功安装 42mm 发射机构" + (event.param().empty() ? "" : (": " + event.param()));
                     break;
                 }
                 default: {
@@ -819,14 +719,6 @@ void HandleMqttMessage(State &state,
         } else {
             log_parse_failure(topic);
         }
-    } else if (topic == "DeployModeStatusSync") {
-        DeployModeStatusSync deploy_mode_status_sync;
-        if (deploy_mode_status_sync.ParseFromString(payload)) {
-            log_parse_success(topic, deploy_mode_status_sync);
-            state.deploy_mode_status_sync = deploy_mode_status_sync;
-        } else {
-            log_parse_failure(topic);
-        }
     } else if (topic == "RuneStatusSync") {
         RuneStatusSync rune_status_sync;
         if (rune_status_sync.ParseFromString(payload)) {
@@ -855,46 +747,7 @@ void HandleMqttMessage(State &state,
         SentryCtrlResult sentry_ctrl_result;
         if (sentry_ctrl_result.ParseFromString(payload)) {
             log_parse_success(topic, sentry_ctrl_result);
-            // TODO 需要添加相关UI
-        } else {
-            log_parse_failure(topic);
-        }
-    } else if (topic == "AirSupportStatusSync") {
-        AirSupportStatusSync air_support_status_sync;
-        if (air_support_status_sync.ParseFromString(payload)) {
-            log_parse_success(topic, air_support_status_sync);
-            auto previous = state.air_support_status_sync;
-            state.air_support_status_sync = air_support_status_sync;
-
-            if (!previous.has_value()) {
-                if (air_support_status_sync.airsupport_status() == 1) {
-                    AppendSystemLog(state, 0, "空中支援已开始");
-                }
-            } else if (previous->airsupport_status() != air_support_status_sync.airsupport_status()) {
-                if (air_support_status_sync.airsupport_status() == 1) {
-                    AppendSystemLog(state, 0, "空中支援已开始");
-                } else {
-                    AppendSystemLog(state, 0, "空中支援已结束");
-                }
-            }
-
-            if (!previous.has_value() || previous->is_being_targeted() != air_support_status_sync.is_being_targeted()) {
-                if (air_support_status_sync.is_being_targeted() != 0) {
-                    AppendSystemLog(state, 1, "空中机器人正在被激光照射");
-                } else if (previous.has_value()) {
-                    AppendSystemLog(state, 0, "空中机器人已脱离激光照射");
-                }
-            }
-
-            if (!previous.has_value() || previous->shooter_status() != air_support_status_sync.shooter_status()) {
-                if (air_support_status_sync.shooter_status() == 0) {
-                    AppendSystemLog(state, 1, "空中机器人发射机构被锁定，无法解除");
-                } else if (air_support_status_sync.shooter_status() == 2) {
-                    AppendSystemLog(state, 1, "空中机器人发射机构被锁定，可花费金币解除");
-                } else if (previous.has_value()) {
-                    AppendSystemLog(state, 0, "空中机器人发射机构恢复正常");
-                }
-            }
+            state.sentry_ctrl_result = sentry_ctrl_result;
         } else {
             log_parse_failure(topic);
         }
@@ -924,7 +777,7 @@ std::string GetRobotName(const std::string &robot_id) {
 
     switch (num) {
         case 1:
-            suffix = "英雄";
+            suffix = "重装";
             break;
         case 2:
             suffix = "工程";
@@ -939,7 +792,7 @@ std::string GetRobotName(const std::string &robot_id) {
             suffix = "步兵5";
             break;
         case 6:
-            suffix = "无人机";
+            suffix = "指挥手";
             break;
         case 7:
             suffix = "哨兵";
@@ -962,28 +815,4 @@ std::string GetRobotName(const std::string &robot_id) {
     }
 
     return prefix + suffix;
-}
-
-const char *GetAirSupportStatusName(uint32_t airsupport_status) {
-    switch (airsupport_status) {
-        case 0:
-            return "未进行空中支援";
-        case 1:
-            return "正在空中支援";
-        default:
-            return "未知空中支援状态";
-    }
-}
-
-const char *GetAirSupportShooterStatusName(uint32_t shooter_status) {
-    switch (shooter_status) {
-        case 0:
-            return "已锁定(不可解除)";
-        case 1:
-            return "正常";
-        case 2:
-            return "已锁定(可解除)";
-        default:
-            return "未知";
-    }
 }

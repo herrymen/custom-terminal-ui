@@ -21,6 +21,7 @@ sudo systemctl stop mosquitto 2>/dev/null || true
 sudo pkill -9 mosquitto 2>/dev/null || true
 pkill -f mock_video_streamer.py 2>/dev/null || true
 pkill -f mock_server.py 2>/dev/null || true
+pkill -f mock_server_rm27.py 2>/dev/null || true
 
 if [[ "$MOCK_ONLY" == false ]]; then
     echo "[2/4] 增量编译 RoboGo..."
@@ -50,7 +51,7 @@ mosquitto -c "$MOSQ_CONF" >/tmp/robogo_mosquitto.log 2>&1 &
 MOSQ_PID=$!
 sleep 0.3
 
-sed -i 's/192\.168\.12\.1/127.0.0.1/g' mock_server.py
+sed -i 's/192\.168\.12\.1/127.0.0.1/g' mock_server_rm27.py
 if [[ -n "$VIDEO_FILE" ]]; then
     python3 mock_video_streamer.py "$VIDEO_FILE" >/tmp/robogo_video.log 2>&1 &
 else
@@ -58,7 +59,7 @@ else
 fi
 VIDEO_PID=$!
 
-python3 mock_server.py &
+python3 mock_server_rm27.py &
 MOCK_PID=$!
 sleep 0.3
 

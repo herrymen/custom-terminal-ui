@@ -61,6 +61,10 @@ struct State {
     bool overheat_video_cutoff = false; // Q1 > Q0 触发，直到 Q1 == 0 解除
     bool shooter_perm_locked = false;   // Q1 >= Q2 触发，当局永久锁定（换局/退登复位）
 
+    // RM27 7.1.2 违规判罚状态（黄牌全屏合规遮罩叠加计时、红牌罚下提示）
+    std::optional<std::chrono::steady_clock::time_point> yellow_card_blackout_until;
+    bool red_card_ejected = false;
+
     // 机器人状态（按 robot_id - 1 索引；RM27 活跃地面单位：0=重装(1), 2=步兵(3), 3=步兵(4), 6=哨兵(7)）
     RobotStatus red_robots[9];
     RobotStatus blue_robots[9];

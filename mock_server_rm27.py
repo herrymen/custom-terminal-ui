@@ -8,8 +8,38 @@ import messages_pb2 as pb
 BROKER_HOST = "127.0.0.1"
 BROKER_PORT = 3333
 VIDEO_CUTOFF_FLAG = "/tmp/robogo_video_cutoff"
+KEY_G_MASK = 1 << 10  # G 键：调试触发 5 秒黄牌（连按叠加黑屏时长）
 KEY_V_MASK = 1 << 14  # V 键：调试一键复位（新开一局，清除热量与锁定）
 KEY_B_MASK = 1 << 15  # B 键：调试瞬间注入 +110 热量（用于触发 Q2 永久锁定）
+
+# RMUC 2027 表 5-17 步兵机器人底盘属性: level(1..10) -> (max_health, max_power)
+INFANTRY_CHASSIS_TABLE = {
+    1: {  # 1 = 血量优先
+        1: (200, 45), 2: (225, 50), 3: (250, 55), 4: (275, 60), 5: (300, 65),
+        6: (325, 70), 7: (350, 75), 8: (375, 80), 9: (400, 90), 10: (400, 100),
+    },
+    2: {  # 2 = 功率优先
+        1: (150, 60), 2: (175, 65), 3: (200, 70), 4: (225, 75), 5: (250, 80),
+        6: (275, 85), 7: (300, 90), 8: (325, 95), 9: (350, 100), 10: (400, 100),
+    },
+}
+
+# RMUC 2027 表 5-18 步兵机器人 17mm 发射机构属性: level(1..10) -> (max_heat, cool_rate)
+INFANTRY_SHOOTER_TABLE = {
+    1: {  # 1 = 冷却优先
+        1: (40, 12.0), 2: (48, 14.0), 3: (56, 16.0), 4: (64, 18.0), 5: (72, 20.0),
+        6: (80, 22.0), 7: (88, 24.0), 8: (96, 26.0), 9: (104, 28.0), 10: (120, 30.0),
+    },
+    2: {  # 2 = 爆发优先
+        1: (170, 5.0), 2: (180, 7.0), 3: (190, 9.0), 4: (200, 11.0), 5: (210, 12.0),
+        6: (220, 13.0), 7: (230, 14.0), 8: (240, 16.0), 9: (250, 18.0), 10: (260, 20.0),
+    },
+}
+
+
+def calc_remote_heal_gold_cost(stage_countdown_sec: int) -> int:
+    clamped = max(0, min(420, int(stage_countdown_sec)))
+    return 50 + ((420 - clamped) + 2) // 3
 
 
 def set_video_cutoff_flag(enabled: bool, flag_path: str = VIDEO_CUTOFF_FLAG):
@@ -38,35 +68,40 @@ def build_map_click_info_from_cmd(cmd: pb.MapClickCmd) -> pb.MapClickInfo:
 
 
 class MockRefereeState:
-    def __init__(self, flag_path: str | None = VIDEO_CUTOFF_FLAG):
+    def __init__(self, flag_path: str | None = VIDEO_CUTOFF_FLAG, level: int = 3):
         self.lock = threading.Lock()
         self.flag_path = flag_path
         self.robot_id = 3
-        self.hp = 200
-        self.max_health = 200
+        self.level = max(1, min(10, level))
         self.buf_e = 60
         self.max_buffer_energy = 60
-        self.shooter_mode = 1          # 1=冷却优先(25/s), 2=爆发优先(9/s)
+        # 默认 Lv3 爆发优先 (Q0=190, 9/s) + 功率优先 (200HP, 70W)，便于手感调试
+        self.shooter_mode = 2          # 1=冷却优先, 2=爆发优先
         self.chassis_mode = 2          # 1=血量优先, 2=功率优先
-        self.max_heat = 190
-        self.cool_rate = 25.0
+        self.max_health, self.max_power = INFANTRY_CHASSIS_TABLE[self.chassis_mode][self.level]
+        self.max_heat, self.cool_rate = INFANTRY_SHOOTER_TABLE[self.shooter_mode][self.level]
+        self.hp = self.max_health
         self.heat = 0.0
         self.remaining_ammo = 300
         self.total_fired = 0
         self.last_fire_rate = 0.0
         self.economy = 800
         self.current_round = 1
+        self.stage_countdown_sec = 420
+        self.ooc_timer = 0.0           # 0 表示脱战，射击后置为 6.0s 倒计时
 
         # RM2027 5.1.3 严格锁存状态
         self.overheat_cutoff = False   # Q1 > Q0 触发：锁枪 + 断开图传，直到 Q1 == 0 才解除
         self.perm_locked = False       # Q1 >= Q2 触发：当局发射机构永久锁定
         self.penalty_count = 0
-        self.pending_penalties = []    # 待发 PenaltyInfo: [(effect_sec, total_num), ...]
+        self.pending_penalties = []    # 待发 PenaltyInfo: [(penalty_type, effect_sec, total_num), ...]
 
         self.left_down = False
+        self.prev_g_down = False
         self.prev_b_down = False
         self.prev_v_down = False
         self.pending_clicks = 0
+        self.pending_yellow_cards = 0  # G 键触发 5s 黄牌次数
         self.pending_heat_bursts = 0   # B 键触发次数
         self.pending_reset = False     # V 键复位标志
         self.fire_accum = 0.0
@@ -78,8 +113,18 @@ class MockRefereeState:
         if self.flag_path:
             set_video_cutoff_flag(self.overheat_cutoff, self.flag_path)
 
+    def _apply_performance_table(self):
+        old_max_hp = self.max_health
+        self.max_health, self.max_power = INFANTRY_CHASSIS_TABLE[self.chassis_mode][self.level]
+        self.max_heat, self.cool_rate = INFANTRY_SHOOTER_TABLE[self.shooter_mode][self.level]
+        if self.max_health > old_max_hp:
+            self.hp = min(self.max_health, self.hp + (self.max_health - old_max_hp))
+        else:
+            self.hp = min(self.hp, self.max_health)
+
     def on_kbm(self, left_button_down: bool, keyboard_value: int = 0, now: float | None = None):
         ts = time.monotonic() if now is None else now
+        g_down = bool(keyboard_value & KEY_G_MASK)
         b_down = bool(keyboard_value & KEY_B_MASK)
         v_down = bool(keyboard_value & KEY_V_MASK)
         with self.lock:
@@ -88,6 +133,10 @@ class MockRefereeState:
                 self.pending_clicks += 1
                 self.fire_accum = 0.0
             self.left_down = left_button_down
+
+            if g_down and not self.prev_g_down:
+                self.pending_yellow_cards += 1
+            self.prev_g_down = g_down
 
             if b_down and not self.prev_b_down:
                 self.pending_heat_bursts += 1
@@ -99,21 +148,32 @@ class MockRefereeState:
 
     def on_common_command(self, cmd_type: int, param: int):
         with self.lock:
-            if cmd_type == 1 and param > 0:
-                self.remaining_ammo += param
+            if cmd_type == 1 and param > 0 and param % 10 == 0:
+                if self.economy >= param:
+                    self.economy -= param
+                    self.remaining_ammo += param
             elif cmd_type == 5:
-                self.remaining_ammo += 100
+                if self.ooc_timer <= 0.0 and self.economy >= 150:
+                    self.economy -= 150
+                    self.remaining_ammo += 100
+            elif cmd_type == 6:
+                cost = calc_remote_heal_gold_cost(self.stage_countdown_sec)
+                if self.ooc_timer <= 0.0 and self.economy >= cost:
+                    self.economy -= cost
+                    self.hp = min(self.max_health, self.hp + round(self.max_health * 0.6))
 
     def on_performance_selection(self, shooter: int, chassis: int):
         with self.lock:
-            if shooter == 1:
-                self.shooter_mode = 1
-                self.cool_rate = 25.0
-            elif shooter == 2:
-                self.shooter_mode = 2
-                self.cool_rate = 9.0
-            if chassis in (1, 2):
+            if shooter in INFANTRY_SHOOTER_TABLE:
+                self.shooter_mode = shooter
+            if chassis in INFANTRY_CHASSIS_TABLE:
                 self.chassis_mode = chassis
+            self._apply_performance_table()
+            print(
+                f"[RM27 Mock] 切换性能体系 shooter={self.shooter_mode}(Q0={self.max_heat}, 冷{self.cool_rate}/s) "
+                f"chassis={self.chassis_mode}(HP={self.max_health}, {self.max_power}W)",
+                flush=True,
+            )
 
     def step(self, dt: float, now: float | None = None):
         ts = time.monotonic() if now is None else now
@@ -121,17 +181,21 @@ class MockRefereeState:
             # 超过 250ms 未收到 75Hz 键鼠包（如按 Esc 退出比赛模式）则自动松开按键防卡键
             if self.last_kbm_time > 0.0 and (ts - self.last_kbm_time) > 0.25:
                 self.left_down = False
+                self.prev_g_down = False
                 self.prev_b_down = False
                 self.prev_v_down = False
                 self.fire_accum = 0.0
 
-            # V 键一键复位（模拟新开一局，客户端随之自动清除锁存）
+            # V 键一键复位（模拟新开一局，客户端随之自动清除锁存与判罚）
             if self.pending_reset:
                 self.pending_reset = False
                 self.pending_clicks = 0
+                self.pending_yellow_cards = 0
                 self.pending_heat_bursts = 0
                 self.fire_accum = 0.0
                 self.heat = 0.0
+                self.hp = self.max_health
+                self.ooc_timer = 0.0
                 self.remaining_ammo = 300
                 self.total_fired = 0
                 self.last_fire_rate = 0.0
@@ -139,7 +203,10 @@ class MockRefereeState:
                 self.perm_locked = False
                 self.current_round += 1
                 self._sync_cutoff_flag()
-                print(f"[RM27 Mock] V 键触发复位 -> 第 {self.current_round} 局（热量/锁定/图传已恢复）", flush=True)
+                print(f"[RM27 Mock] V 键触发复位 -> 第 {self.current_round} 局（热量/锁定/判罚/图传已恢复）", flush=True)
+
+            # 脱战 6 秒倒计时
+            self.ooc_timer = max(0.0, self.ooc_timer - dt)
 
             # 1. 按冷却速率降温
             self.heat = max(0.0, self.heat - self.cool_rate * dt)
@@ -176,23 +243,33 @@ class MockRefereeState:
                 self.total_fired += 1
                 self.heat += self.heat_per_shot
                 self.last_fire_rate = 24.2
+                self.ooc_timer = 6.0
                 # 单 tick 内一旦越过 Q0 立刻停止本 tick 后续发弹
                 if self.heat > q0_heat:
                     break
 
-            # 4. B 键测试：每次瞬间注入 +110 热量（用于测 Q2 永久锁定）
+            # 4. G 键测试：每次发送 5 秒黄牌警告（验证全屏合规黑屏与叠加时长）
+            if self.pending_yellow_cards > 0:
+                yc_cnt = self.pending_yellow_cards
+                self.pending_yellow_cards = 0
+                for _ in range(yc_cnt):
+                    self.penalty_count += 1
+                    self.pending_penalties.append((1, 5, self.penalty_count))
+                print(f"[RM27 Mock] G 键触发黄牌 x{yc_cnt}（每次 5s 黑屏遮挡）", flush=True)
+
+            # 5. B 键测试：每次瞬间注入 +110 热量（用于测 Q2 永久锁定）
             if self.pending_heat_bursts > 0:
                 burst_cnt = self.pending_heat_bursts
                 self.pending_heat_bursts = 0
                 self.heat = min(q2_heat + 10.0, self.heat + 110.0 * burst_cnt)
                 print(f"[RM27 Mock] B 键注入 +{110 * burst_cnt} 热量 -> current_heat={self.heat:.1f}", flush=True)
 
-            # 5. 检查 Q0 / Q2 双红线锁存
+            # 6. 检查 Q0 / Q2 双红线锁存
             if self.heat > q0_heat and not self.overheat_cutoff:
                 self.overheat_cutoff = True
                 self.penalty_count += 1
                 effect_sec = int(math.ceil(self.heat / max(self.cool_rate, 0.1)))
-                self.pending_penalties.append((effect_sec, self.penalty_count))
+                self.pending_penalties.append((5, effect_sec, self.penalty_count))
                 self._sync_cutoff_flag()
                 print(f"[RM27 Mock] 超热量 Q1({self.heat:.1f}) > Q0({q0_heat:.0f}) -> 锁枪 + 断开图传 (~{effect_sec}s)", flush=True)
 
@@ -200,7 +277,7 @@ class MockRefereeState:
                 self.perm_locked = True
                 self.overheat_cutoff = True
                 self.penalty_count += 1
-                self.pending_penalties.append((0, self.penalty_count))
+                self.pending_penalties.append((5, 0, self.penalty_count))
                 self._sync_cutoff_flag()
                 print(f"[RM27 Mock] 严重超热量 Q1({self.heat:.1f}) >= Q2({q2_heat:.0f}) -> 发射机构当局永久锁定!", flush=True)
 
@@ -210,6 +287,7 @@ class MockRefereeState:
             return {
                 "hp": self.hp,
                 "max_health": self.max_health,
+                "max_power": self.max_power,
                 "heat": self.heat,
                 "max_heat": self.max_heat,
                 "cool_rate": self.cool_rate,
@@ -221,6 +299,9 @@ class MockRefereeState:
                 "economy": self.economy,
                 "shooter_mode": self.shooter_mode,
                 "chassis_mode": self.chassis_mode,
+                "level": self.level,
+                "is_out_of_combat": self.ooc_timer <= 0.0,
+                "out_of_combat_countdown": int(math.ceil(self.ooc_timer)),
                 "current_round": self.current_round,
                 "overheat_cutoff": self.overheat_cutoff,
                 "perm_locked": self.perm_locked,
@@ -238,7 +319,7 @@ def main():
         client = mqtt.Client(client_id="mock_rm27_server")
 
     def on_connect(cli, userdata, flags, reason_code, properties=None):
-        print(f"[RM27 Mock] 已连接 {BROKER_HOST}:{BROKER_PORT} (rc={reason_code}) | 左键开火 | B:+110热量测Q2 | V:复位", flush=True)
+        print(f"[RM27 Mock] 已连接 {BROKER_HOST}:{BROKER_PORT} (rc={reason_code}) | 左键开火 | G:5s黄牌 | B:+110热量测Q2 | V:复位", flush=True)
         for t in [
             "KeyboardMouseControl",
             "MapClickCmd",
@@ -299,16 +380,16 @@ def main():
                 experience_for_upgrade=230,
                 total_projectiles_fired=snap["total_fired"],
                 remaining_ammo=snap["remaining_ammo"],
-                is_out_of_combat=False,
-                out_of_combat_countdown=0,
-                can_remote_heal=True,
-                can_remote_ammo=True,
+                is_out_of_combat=snap["is_out_of_combat"],
+                out_of_combat_countdown=snap["out_of_combat_countdown"],
+                can_remote_heal=snap["is_out_of_combat"],
+                can_remote_ammo=snap["is_out_of_combat"],
             )
             client.publish("RobotDynamicStatus", dyn.SerializeToString(), qos=0)
 
-            for effect_sec, total_num in snap["penalties"]:
+            for ptype, effect_sec, total_num in snap["penalties"]:
                 pen = pb.PenaltyInfo(
-                    penalty_type=5,  # 5 = 超热量
+                    penalty_type=ptype,
                     penalty_effect_sec=effect_sec,
                     total_penalty_num=total_num,
                 )
@@ -316,11 +397,13 @@ def main():
 
             if tick % 2 == 0:
                 sec = tick // 10
+                countdown_sec = max(0, 420 - sec)
+                sim.stage_countdown_sec = countdown_sec
                 game = pb.GameStatus(
                     current_round=snap["current_round"], total_rounds=3,
                     red_score=0, blue_score=0,
                     current_stage=4,
-                    stage_countdown_sec=max(0, 420 - sec),
+                    stage_countdown_sec=countdown_sec,
                     stage_elapsed_sec=sec,
                     is_paused=False, game_result=255, end_reason=255,
                 )
@@ -352,10 +435,16 @@ def main():
                     robot_id=3, robot_type=3,
                     performance_system_shooter=snap["shooter_mode"],
                     performance_system_chassis=snap["chassis_mode"],
-                    level=3, max_health=snap["max_health"],
+                    level=snap["level"], max_health=snap["max_health"],
                     max_heat=snap["max_heat"], heat_cooldown_rate=snap["cool_rate"],
-                    max_power=70, max_buffer_energy=snap["max_buffer_energy"],
+                    max_power=snap["max_power"], max_buffer_energy=snap["max_buffer_energy"],
                     max_chassis_energy=200,
+                ).SerializeToString(), qos=0)
+
+                client.publish("RobotPerformanceSelectionSync", pb.RobotPerformanceSelectionSync(
+                    shooter=snap["shooter_mode"],
+                    chassis=snap["chassis_mode"],
+                    sentry_control=0,
                 ).SerializeToString(), qos=0)
 
                 client.publish("RobotModuleStatus", pb.RobotModuleStatus(

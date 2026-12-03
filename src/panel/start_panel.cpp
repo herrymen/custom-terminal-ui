@@ -262,14 +262,17 @@ ButtonFeedback GetEconomyFeedback(const State &state, uint32_t price) {
     return MakePriceFeedback(price);
 }
 
-ButtonFeedback GetAmmoExchangeFeedback(const State &state, bool is_valid_ammo, long long ammo, bool is_hero) {
+ButtonFeedback GetAmmoExchangeFeedback(const State &state, bool is_valid_ammo, long long ammo, bool is_heavy) {
     if (!HasActiveBuff(state, kAmmoExchangeBuffType)) {
-        return MakeDisabledFeedback("不在补给区内");
+        return MakeDisabledFeedback("不在可兑换弹药增益区内");
     }
     if (!is_valid_ammo) {
         return MakeDisabledFeedback("用户输入存在非法字符");
     }
-    if (is_hero) {
+    if (ammo <= 0) {
+        return MakeDisabledFeedback("兑换的允许发弹量必须大于 0");
+    }
+    if (is_heavy) {
         return GetEconomyFeedback(state, static_cast<uint32_t>(ammo * 10));
     }
     if (ammo % 10 != 0) {
@@ -278,28 +281,83 @@ ButtonFeedback GetAmmoExchangeFeedback(const State &state, bool is_valid_ammo, l
     return GetEconomyFeedback(state, static_cast<uint32_t>(ammo));
 }
 
-ButtonFeedback GetRemoteAmmoExchangeFeedback(const State &state, bool is_valid_ammo, long long ammo, bool is_hero) {
-    if (!is_valid_ammo) {
-        return MakeDisabledFeedback("用户输入存在非法字符");
+ButtonFeedback GetRemoteAmmoExchangeFeedback(const State &state, bool is_heavy) {
+    if (!state.robot_dynamic_status.has_value()) {
+        return MakeDisabledFeedback("无法获取机器人实时状态");
     }
-    if (is_hero) {
-        if (ammo % 10 != 0) {
-            return MakeDisabledFeedback("兑换的允许发弹量必须是 10 的倍数");
-        }
-        return GetEconomyFeedback(state, static_cast<uint32_t>(ammo * 15));
+    if (!state.robot_dynamic_status->is_out_of_combat()) {
+        return MakeDisabledFeedback("需处于脱战状态（6秒未射击且未受击）");
     }
-    if (ammo % 100 != 0) {
-        return MakeDisabledFeedback("兑换的允许发弹量必须是 100 的倍数");
+    if (!state.robot_dynamic_status->can_remote_ammo()) {
+        return MakeDisabledFeedback("当前不可远程兑换发弹量");
     }
-    return GetEconomyFeedback(state, static_cast<uint32_t>(ammo * 1.5));
+    ButtonFeedback feedback = GetEconomyFeedback(state, RoboGo::rules::kRemoteAmmoGoldCost);
+    if (feedback.disabled_reason == nullptr) {
+        feedback.valid_tooltip = is_heavy ? "将消耗150金币远程兑换10发42mm（6秒后生效）"
+                                          : "将消耗150金币远程兑换100发17mm（6秒后生效）";
+    }
+    return feedback;
 }
 
 ButtonFeedback GetRecoverFeedback(const State &state) {
     if (!state.game_status.has_value()) {
         return MakeDisabledFeedback("无法获取比赛状态");
     }
-    uint32_t price = static_cast<uint32_t>(50 + std::ceil(420 - state.game_status->stage_countdown_sec() / 60 * 20));
-    return GetEconomyFeedback(state, price);
+    if (!state.robot_dynamic_status.has_value()) {
+        return MakeDisabledFeedback("无法获取机器人实时状态");
+    }
+    if (!state.robot_dynamic_status->is_out_of_combat()) {
+        return MakeDisabledFeedback("需处于脱战状态（6秒未射击且未受击）");
+    }
+    if (!state.robot_dynamic_status->can_remote_heal()) {
+        return MakeDisabledFeedback("当前不可远程兑换血量");
+    }
+    const uint32_t price = RoboGo::rules::CalcRemoteHealGoldCost(state.game_status->stage_countdown_sec());
+    ButtonFeedback feedback = GetEconomyFeedback(state, price);
+    if (feedback.disabled_reason == nullptr) {
+        feedback.valid_tooltip = "将消耗" + std::to_string(price) + "金币（6秒后恢复上限血量60%*λ）";
+    }
+    return feedback;
+}
+
+ButtonFeedback GetAssemblyStartFeedback(const State &state, bool is_valid_difficulty, long long difficulty) {
+    if (!state.tech_core_motion_state_sync.has_value()) {
+        return MakeDisabledFeedback("无法获取科技核心状态");
+    }
+    const auto &sync = *state.tech_core_motion_state_sync;
+    if (sync.basic_state() != 1) {
+        return MakeDisabledFeedback("科技核心已在装配流程中");
+    }
+    if (!is_valid_difficulty || difficulty < 1 || difficulty > 4) {
+        return MakeDisabledFeedback("装配难度需为 1 - 4");
+    }
+    if (sync.maximum_difficulty_level() > 0 && static_cast<uint32_t>(difficulty) > sync.maximum_difficulty_level()) {
+        return MakeDisabledFeedback("当前尚未解锁该装配难度");
+    }
+    if (difficulty == 4 && sync.enemy_core_status() != 0) {
+        return MakeDisabledFeedback("对方正在装配，暂不可发起四级装配");
+    }
+    return {"发起 " + std::to_string(difficulty) + " 级难度装配", nullptr};
+}
+
+ButtonFeedback GetAssemblyConfirmFeedback(const State &state) {
+    if (!state.tech_core_motion_state_sync.has_value()) {
+        return MakeDisabledFeedback("无法获取科技核心状态");
+    }
+    if (state.tech_core_motion_state_sync->basic_state() != 3) {
+        return MakeDisabledFeedback("科技核心尚未到达装配位姿");
+    }
+    return {"确认能量单元已完成对应装配步骤", nullptr};
+}
+
+ButtonFeedback GetAssemblyCancelFeedback(const State &state) {
+    if (!state.tech_core_motion_state_sync.has_value()) {
+        return MakeDisabledFeedback("无法获取科技核心状态");
+    }
+    if (state.tech_core_motion_state_sync->basic_state() < 2) {
+        return MakeDisabledFeedback("当前未处于装配流程中");
+    }
+    return {"取消当前装配流程", nullptr};
 }
 
 ButtonFeedback GetConfirmReviveFeedback(const State &state) {
@@ -781,7 +839,8 @@ StartPanelVisibility GetStartPanelVisibility(const State &state) {
     // RM27: 重装 (1/101) 承担科技核心装配与 42mm 发射机构
     visibility.show_assembly_panel = IsOneOf(current_robot_id, 1, 101);
     visibility.show_marker_panel = IsOneOf(current_robot_id, 6, 106);
-    visibility.show_robot_performance_options = IsOneOf(current_robot_id, 1, 3, 4, 101, 103, 104);
+    // RM27 5.5.2: 仅步兵适用性能体系，重装不适用
+    visibility.show_robot_performance_options = IsOneOf(current_robot_id, 3, 4, 103, 104);
     visibility.show_sentry_performance_option = IsOneOf(current_robot_id, 6, 106);
     visibility.show_performance_panel = visibility.show_robot_performance_options || visibility.show_sentry_performance_option;
     visibility.show_dart_panel = visibility.show_marker_panel;
@@ -854,7 +913,7 @@ void ShowAmmoPanel(const State &state, RoboGo::io::MqttClient &mqtt_client, floa
     ImGui::Spacing();
 
     ButtonFeedback ammo_feedback = GetAmmoExchangeFeedback(state, is_valid_ammo, ammo, is_heavy);
-    ButtonFeedback remote_ammo_feedback = GetRemoteAmmoExchangeFeedback(state, is_valid_ammo, ammo, is_heavy);
+    ButtonFeedback remote_ammo_feedback = GetRemoteAmmoExchangeFeedback(state, is_heavy);
 
     {
         ScopedStyle ammo_button_style = MakeButtonStyle(kPrimaryButtonStyle);
@@ -882,22 +941,29 @@ void ShowAssemblyPanel(const State &state, RoboGo::io::MqttClient &mqtt_client, 
 
     ImGui::Spacing();
 
+    const ButtonFeedback start_feedback = GetAssemblyStartFeedback(state, is_valid_assembly_difficulty, assembly_difficulty);
+    const ButtonFeedback confirm_feedback = GetAssemblyConfirmFeedback(state);
+    const ButtonFeedback cancel_feedback = GetAssemblyCancelFeedback(state);
+
     {
         ScopedStyle assembly_button_style = MakeButtonStyle(kAssemblyButtonStyle);
-        ImGui::BeginDisabled(!state.tech_core_motion_state_sync.has_value() || state.tech_core_motion_state_sync.value().basic_state() == 1);
-        if (ImGui::Button("取消装配")) {
-            // RM27 AssemblyCommand.operation: 0=开始兑换, 1=确认装配, 2=取消装配
-            SendAssemblyCommand(mqtt_client, 0, 2);
+        // RM27 AssemblyCommand.operation: 0=开始兑换/装配, 1=确认装配, 2=取消装配
+        if (ButtonWithTooltip("开始装配", start_feedback.valid_tooltip, start_feedback.disabled_reason)) {
+            SendAssemblyCommand(mqtt_client, static_cast<uint32_t>(assembly_difficulty), 0);
         }
-        ImGui::EndDisabled();
 
         ImGui::SameLine();
 
-        ImGui::BeginDisabled(!is_valid_assembly_difficulty || !state.tech_core_motion_state_sync.has_value() || state.tech_core_motion_state_sync.value().basic_state() > 1);
-        if (ImGui::Button("确认装配")) {
-            SendAssemblyCommand(mqtt_client, static_cast<uint32_t>(assembly_difficulty), 1);
+        if (ButtonWithTooltip("确认装配", confirm_feedback.valid_tooltip, confirm_feedback.disabled_reason)) {
+            const uint32_t diff = static_cast<uint32_t>(std::clamp<long long>(assembly_difficulty, 1, 4));
+            SendAssemblyCommand(mqtt_client, diff, 1);
         }
-        ImGui::EndDisabled();
+
+        ImGui::SameLine();
+
+        if (ButtonWithTooltip("取消装配", cancel_feedback.valid_tooltip, cancel_feedback.disabled_reason)) {
+            SendAssemblyCommand(mqtt_client, 0, 2);
+        }
     }
 }
 

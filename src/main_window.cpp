@@ -103,6 +103,43 @@ bool ShowMainWindow(const State &state,
                     const ImTextureRef mini_map_texture_ref,
                     const ImVec2 &mini_map_texture_size) {
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
+    const auto frame_now = std::chrono::steady_clock::now();
+
+    // RM27 7.1.2 合规：黄牌遮挡期间图传画面、小地图、自定义 UI 均不可使用
+    if (state.yellow_card_blackout_until.has_value() && frame_now < *state.yellow_card_blackout_until) {
+        const float remaining_sec = std::chrono::duration<float>(*state.yellow_card_blackout_until - frame_now).count();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(viewport->Size, ImGuiCond_Always);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGuiWindowFlags blackout_flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                          ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings |
+                                          ImGuiWindowFlags_NoBringToFrontOnFocus;
+        if (ImGui::Begin("YellowCardBlackout", nullptr, blackout_flags)) {
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            const ImVec2 center(viewport->Size.x * 0.5f, viewport->Size.y * 0.5f);
+            const char *title = "黄牌处罚遮挡中";
+            char countdown_buf[64];
+            std::snprintf(countdown_buf, sizeof(countdown_buf), "剩余 %.1f 秒", std::max(0.0f, remaining_sec));
+
+            ImGui::PushFont(ImGui::GetFont(), 32);
+            const ImVec2 title_size = ImGui::CalcTextSize(title);
+            dl->AddText(ImVec2(center.x - title_size.x * 0.5f, center.y - title_size.y - 8.0f),
+                        IM_COL32(255, 210, 40, 255), title);
+            ImGui::PopFont();
+
+            ImGui::PushFont(ImGui::GetFont(), 22);
+            const ImVec2 cd_size = ImGui::CalcTextSize(countdown_buf);
+            dl->AddText(ImVec2(center.x - cd_size.x * 0.5f, center.y + 8.0f),
+                        IM_COL32(235, 235, 235, 255), countdown_buf);
+            ImGui::PopFont();
+        }
+        ImGui::End();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+        return false;
+    }
+
     ImGuiStyle &style = ImGui::GetStyle();
     float font_size = ImGui::GetFontSize();
 
@@ -214,6 +251,24 @@ bool ShowMainWindow(const State &state,
 
     ShowBottomPanel(state);
 
+    if (state.red_card_ejected) {
+        ImDrawList *fg = ImGui::GetForegroundDrawList();
+        const char *banner_text = "红牌警告：当前机器人已被罚下";
+        ImGui::PushFont(ImGui::GetFont(), 22);
+        const ImVec2 text_size = ImGui::CalcTextSize(banner_text);
+        const float scale = ImGui::GetScale();
+        const float pad_x = 18.0f * scale;
+        const float pad_y = 8.0f * scale;
+        const float center_x = viewport->Size.x * 0.5f;
+        const float top_y = viewport->Size.y * 0.16f;
+        ImVec2 box_min(center_x - text_size.x * 0.5f - pad_x, top_y);
+        ImVec2 box_max(center_x + text_size.x * 0.5f + pad_x, top_y + text_size.y + pad_y * 2.0f);
+        fg->AddRectFilled(box_min, box_max, IM_COL32(160, 18, 18, 235), 6.0f * scale);
+        fg->AddRect(box_min, box_max, IM_COL32(255, 80, 80, 255), 6.0f * scale, 2.0f * scale);
+        fg->AddText(ImVec2(box_min.x + pad_x, box_min.y + pad_y), IM_COL32(255, 255, 255, 255), banner_text);
+        ImGui::PopFont();
+    }
+
     return toggle_udp_video_inversion_requested;
 }
 
@@ -235,6 +290,9 @@ void UpdateState(State &state) {
         && (now - *state.map_click_info_time) >= kMapClickMarkerLifetime) {
         state.map_click_info.reset();
         state.map_click_info_time.reset();
+    }
+    if (state.yellow_card_blackout_until.has_value() && now >= *state.yellow_card_blackout_until) {
+        state.yellow_card_blackout_until.reset();
     }
 }
 
@@ -308,6 +366,8 @@ void HandleMqttMessage(State &state,
             if (round_changed || game_status.current_stage() < 4) {
                 state.overheat_video_cutoff = false;
                 state.shooter_perm_locked = false;
+                state.yellow_card_blackout_until.reset();
+                state.red_card_ejected = false;
             }
             state.game_status = game_status;
         } else {
@@ -702,6 +762,8 @@ void HandleMqttMessage(State &state,
                     break;
                 case 3:
                     penalty_name = "红牌";
+                    log_entry.type = 2;
+                    state.red_card_ejected = true;
                     break;
                 case 4:
                     penalty_name = "超功率";
@@ -715,6 +777,16 @@ void HandleMqttMessage(State &state,
                 default:
                     penalty_name = "未知判罚类型(" + std::to_string(penalty_type) + ")";
                     break;
+            }
+            // RM27 7.1.2: 连续黄牌遮挡时间叠加计算，遮挡期强制退出地图标点模式
+            if (penalty_type == 1 || penalty_type == 2) {
+                const uint32_t blackout_sec = penalty_effect_sec > 0 ? penalty_effect_sec : (penalty_type == 2 ? 2u : 5u);
+                const auto steady_now = std::chrono::steady_clock::now();
+                const auto base = (state.yellow_card_blackout_until.has_value() && *state.yellow_card_blackout_until > steady_now)
+                                          ? *state.yellow_card_blackout_until
+                                          : steady_now;
+                state.yellow_card_blackout_until = base + std::chrono::seconds(blackout_sec);
+                exit_marker_mode();
             }
             log_entry.text = penalty_name + ", 受罚效果时长" + std::to_string(penalty_effect_sec) + "秒";
             AppendSystemLog(state, log_entry.type, log_entry.text);

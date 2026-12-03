@@ -399,6 +399,8 @@ int RunApplication(platform::PlatformBackend &platform_backend, const LaunchOpti
                 state.shooter_perm_locked = false;
                 state.map_click_info.reset();
                 state.map_click_info_time.reset();
+                state.yellow_card_blackout_until.reset();
+                state.red_card_ejected = false;
             }
             PublishCustomControlIfDue(state, background_services.mqtt_client());
             UploadLatestVideoFrames(platform_backend,

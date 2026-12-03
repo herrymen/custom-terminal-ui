@@ -42,6 +42,7 @@ struct State {
     std::vector<BuffWithTimestamp> active_buffs;
     std::optional<RobotPathPlanInfo> robot_path_plan_info;
     std::optional<MapClickInfo> map_click_info;
+    std::optional<std::chrono::steady_clock::time_point> map_click_info_time;
     std::optional<RadarInfoToClient> radar_info_to_client;
     std::optional<TechCoreMotionStateSync> tech_core_motion_state_sync;
     std::optional<RobotPerformanceSelectionSync> robot_performance_selection_sync;
@@ -74,6 +75,7 @@ using CustomByteBlockPacketHandler = std::function<void(std::span<const uint8_t>
 
 inline constexpr auto kUdpVideoFallbackTimeout = std::chrono::milliseconds(250);
 inline constexpr auto kCustomVideoFallbackTimeout = std::chrono::milliseconds(1000);
+inline constexpr auto kMapClickMarkerLifetime = std::chrono::seconds(10);
 
 State CreateInitialState();
 

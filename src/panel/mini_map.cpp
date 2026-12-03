@@ -3,10 +3,7 @@
 
 namespace {
 
-constexpr float kMapWidth = 280.0f;
-constexpr float kMapHeight = 150.0f;
-constexpr float kRadarMapWidthCm = 2800.0f;
-constexpr float kRadarMapHeightCm = 1500.0f;
+using namespace RoboGo::minimap;
 
 constexpr ImU32 kTeamRedColor = IM_COL32(250, 63, 64, 255);
 constexpr ImU32 kTeamBlueColor = IM_COL32(3, 187, 245, 255);
@@ -26,7 +23,41 @@ constexpr ImU32 kMapMarkerBorderColor = IM_COL32(255, 176, 64, 235);
 constexpr ImU32 kUnitCoreColor = IM_COL32(26, 28, 34, 255);
 constexpr ImU32 kUnitTextColor = IM_COL32(255, 255, 255, 255);
 constexpr ImU32 kHighlightColor = IM_COL32(255, 215, 0, 255);
+constexpr ImU32 kOfflineHighlightColor = IM_COL32(255, 140, 40, 235);
 constexpr ImU32 kPathColor = IM_COL32(255, 153, 51, 220);
+
+ImU32 GetPathIntentionColor(uint32_t intention) {
+    switch (intention) {
+        case 1: return IM_COL32(255, 90, 70, 225);  // 攻击
+        case 2: return IM_COL32(70, 200, 255, 225); // 防守
+        default: return kPathColor;                 // 移动 / 默认
+    }
+}
+
+ImU32 GetMapClickStyle(uint32_t mode, uint32_t ascii, char (&tag_buf)[8]) {
+    switch (mode) {
+        case 1:
+            std::snprintf(tag_buf, sizeof(tag_buf), "攻");
+            return IM_COL32(255, 72, 72, 245);
+        case 2:
+            std::snprintf(tag_buf, sizeof(tag_buf), "防");
+            return IM_COL32(72, 188, 255, 245);
+        case 3:
+            std::snprintf(tag_buf, sizeof(tag_buf), "警");
+            return IM_COL32(255, 210, 50, 245);
+        case 4:
+            if (ascii >= 33 && ascii <= 126) {
+                tag_buf[0] = static_cast<char>(ascii);
+                tag_buf[1] = '\0';
+            } else {
+                std::snprintf(tag_buf, sizeof(tag_buf), "标");
+            }
+            return IM_COL32(255, 165, 40, 245);
+        default:
+            std::snprintf(tag_buf, sizeof(tag_buf), "标");
+            return IM_COL32(255, 165, 40, 245);
+    }
+}
 
 ImU32 GetMapInnerBorderColor(bool team_known, bool is_red_team) {
     if (!team_known) {
@@ -118,9 +149,11 @@ void ShowMiniMap(const State &state,
                                   0);
 
     // 绘制单位位置
-    float map_content_width = window_size.x;
-    float map_content_height = window_size.y;
     const char *text_begin, *text_end;
+    std::optional<ImVec2> marked_enemy_pos;
+    const uint32_t marked_enemy_id = (state.map_click_info.has_value() && state.map_click_info->type() == 2)
+                                             ? state.map_click_info->enemy_id()
+                                             : 0;
 
     // 只有确定己方阵营后才显示机器人位置
     if (team_known && state.radar_info_to_client.has_value()) {
@@ -141,21 +174,30 @@ void ShowMiniMap(const State &state,
                 continue;
             }
 
-            float screen_x = map_min.x + std::clamp(static_cast<float>(robot_info.target_pos_x()) / kRadarMapWidthCm, 0.0f, 1.0f) * map_content_width;
-            float screen_y = map_min.y + std::clamp(static_cast<float>(robot_info.target_pos_y()) / kRadarMapHeightCm, 0.0f, 1.0f) * map_content_height;
+            ImVec2 unit_center = FieldToScreen(static_cast<float>(robot_info.target_pos_x()),
+                                               static_cast<float>(robot_info.target_pos_y()),
+                                               kFieldWidthCm,
+                                               kFieldHeightCm,
+                                               map_min,
+                                               window_size);
+            if (marked_enemy_id != 0 && robot_id == marked_enemy_id) {
+                marked_enemy_pos = unit_center;
+            }
 
             ImU32 unit_color = robot_id < 100 ? kTeamRedColor : kTeamBlueColor;
             ImU32 unit_fill_color = robot_id < 100 ? kTeamRedFillColor : kTeamBlueFillColor;
             float unit_radius = 10.0f * scale;
-            ImVec2 unit_center(screen_x, screen_y);
 
             // 绘制单位图标
             draw_list->AddCircleFilled(unit_center, unit_radius, unit_fill_color);
             draw_list->AddCircleFilled(unit_center, unit_radius - 2.0f * scale, kUnitCoreColor);
 
-            // 特殊标识（高亮）显示
-            if (robot_info.is_high_light() > 0) {
+            // 特殊标识（高亮）显示：1=正常标定，2=定位模块离线但被标定
+            if (robot_info.is_high_light() == 1) {
                 draw_list->AddCircle(unit_center, unit_radius + 3.0f * scale, kHighlightColor, 0, 2.0f * scale);
+            } else if (robot_info.is_high_light() >= 2) {
+                draw_list->AddCircle(unit_center, unit_radius + 3.0f * scale, kOfflineHighlightColor, 0, 1.6f * scale);
+                draw_list->AddCircle(unit_center, unit_radius + 6.0f * scale, kOfflineHighlightColor, 0, 1.4f * scale);
             }
             draw_list->AddCircle(unit_center, unit_radius, unit_color, 0, 2.0f * scale);
 
@@ -163,45 +205,86 @@ void ShowMiniMap(const State &state,
             ImFormatStringToTempBuffer(&text_begin, &text_end, "%d", robot_id < 100 ? robot_id : robot_id - 100);
             ImGui::PushFont(ImGui::GetFont(), 12);
             ImVec2 text_size = ImGui::CalcTextSize(text_begin, text_end);
-            draw_list->AddText(ImVec2(screen_x - text_size.x / 2, screen_y - text_size.y / 2), kUnitTextColor, text_begin, text_end);
+            draw_list->AddText(ImVec2(unit_center.x - text_size.x / 2, unit_center.y - text_size.y / 2), kUnitTextColor, text_begin, text_end);
             ImGui::PopFont();
         }
     }
 
-    // 绘制哨兵路径
+    // 绘制哨兵路径（0x0307 单位：dm，左下角原点 Y 向上）
     if (state.robot_path_plan_info.has_value()) {
-        auto current_x = static_cast<float>(state.robot_path_plan_info->start_pos_x());
-        auto current_y = static_cast<float>(state.robot_path_plan_info->start_pos_y());
-        float next_x;
-        float next_y;
-        int point_count = std::min(state.robot_path_plan_info->offset_x_size(),
-                                   state.robot_path_plan_info->offset_y_size());
-        for (int i = 0; i < point_count; i++) {
-            next_x = current_x + static_cast<float>(state.robot_path_plan_info->offset_x(i));
-            next_y = current_y + static_cast<float>(state.robot_path_plan_info->offset_y(i));
-
-            float x1 = map_min.x + current_x / kMapWidth * map_content_width;
-            float y1 = map_min.y + current_y / kMapHeight * map_content_height;
-            float x2 = map_min.x + next_x / kMapWidth * map_content_width;
-            float y2 = map_min.y + next_y / kMapHeight * map_content_height;
-
-            draw_list->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), kPathColor, 2.0f * scale);
-
-            current_x = next_x;
-            current_y = next_y;
+        const auto &path_info = *state.robot_path_plan_info;
+        const ImU32 path_color = GetPathIntentionColor(path_info.intention());
+        auto current_x = static_cast<float>(path_info.start_pos_x());
+        auto current_y = static_cast<float>(path_info.start_pos_y());
+        const int point_count = std::min(path_info.offset_x_size(), path_info.offset_y_size());
+        if (point_count > 0) {
+            ImVec2 prev_screen = FieldToScreen(current_x, current_y, kFieldWidthDm, kFieldHeightDm, map_min, window_size);
+            draw_list->AddCircleFilled(prev_screen, 3.0f * scale, path_color);
+            for (int i = 0; i < point_count; i++) {
+                current_x += static_cast<float>(path_info.offset_x(i));
+                current_y += static_cast<float>(path_info.offset_y(i));
+                ImVec2 next_screen = FieldToScreen(current_x, current_y, kFieldWidthDm, kFieldHeightDm, map_min, window_size);
+                draw_list->AddLine(prev_screen, next_screen, path_color, 2.0f * scale);
+                prev_screen = next_screen;
+            }
+            draw_list->AddCircleFilled(prev_screen, 4.0f * scale, path_color);
         }
     }
 
-    // 处理标记模式下的点击事件
+    // 绘制队友/指挥手地图标点（0x0303 MapClickInfo 单位：m，左下角原点 Y 向上）
+    if (state.map_click_info.has_value()) {
+        const auto &click_info = *state.map_click_info;
+        char tag_buf[8] = {};
+        const ImU32 marker_col = GetMapClickStyle(click_info.mode(), click_info.ascii(), tag_buf);
+
+        if (click_info.type() == 2 && click_info.enemy_id() > 0) {
+            if (marked_enemy_pos.has_value()) {
+                draw_list->AddCircle(*marked_enemy_pos, 15.0f * scale, marker_col, 0, 2.0f * scale);
+                draw_list->AddCircle(*marked_enemy_pos, 19.0f * scale, marker_col, 0, 1.5f * scale);
+            }
+            const uint32_t display_id = click_info.enemy_id() < 100 ? click_info.enemy_id() : click_info.enemy_id() - 100;
+            ImFormatStringToTempBuffer(&text_begin, &text_end, "[%s] 标定敌方 %u号", tag_buf, display_id);
+            ImGui::PushFont(ImGui::GetFont(), 12);
+            ImVec2 text_size = ImGui::CalcTextSize(text_begin, text_end);
+            const float pad_x = 6.0f * scale;
+            const float pad_y = 3.0f * scale;
+            ImVec2 pill_min(map_min.x + (window_size.x - text_size.x) * 0.5f - pad_x, map_min.y + 4.0f * scale);
+            ImVec2 pill_max(pill_min.x + text_size.x + pad_x * 2.0f, pill_min.y + text_size.y + pad_y * 2.0f);
+            draw_list->AddRectFilled(pill_min, pill_max, IM_COL32(16, 18, 24, 210), 4.0f * scale);
+            draw_list->AddRect(pill_min, pill_max, marker_col, 4.0f * scale, 1.5f * scale);
+            draw_list->AddText(ImVec2(pill_min.x + pad_x, pill_min.y + pad_y), marker_col, text_begin, text_end);
+            ImGui::PopFont();
+        } else if (click_info.map_x() > 0.0f || click_info.map_y() > 0.0f) {
+            const ImVec2 marker_pos = FieldToScreen(click_info.map_x(),
+                                                    click_info.map_y(),
+                                                    kFieldWidthMeters,
+                                                    kFieldHeightMeters,
+                                                    map_min,
+                                                    window_size);
+            const float r_core = 8.0f * scale;
+            const float r_outer = 13.0f * scale;
+            const float tick_in = 9.5f * scale;
+            const float tick_out = 15.0f * scale;
+            draw_list->AddCircleFilled(marker_pos, r_core, IM_COL32(18, 20, 26, 225));
+            draw_list->AddCircle(marker_pos, r_core, marker_col, 0, 2.0f * scale);
+            draw_list->AddCircle(marker_pos, r_outer, (marker_col & 0x00FFFFFFu) | 0x96000000u, 0, 1.5f * scale);
+            draw_list->AddLine(ImVec2(marker_pos.x - tick_out, marker_pos.y), ImVec2(marker_pos.x - tick_in, marker_pos.y), marker_col, 1.6f * scale);
+            draw_list->AddLine(ImVec2(marker_pos.x + tick_in, marker_pos.y), ImVec2(marker_pos.x + tick_out, marker_pos.y), marker_col, 1.6f * scale);
+            draw_list->AddLine(ImVec2(marker_pos.x, marker_pos.y - tick_out), ImVec2(marker_pos.x, marker_pos.y - tick_in), marker_col, 1.6f * scale);
+            draw_list->AddLine(ImVec2(marker_pos.x, marker_pos.y + tick_in), ImVec2(marker_pos.x, marker_pos.y + tick_out), marker_col, 1.6f * scale);
+
+            ImGui::PushFont(ImGui::GetFont(), 11);
+            ImVec2 tag_size = ImGui::CalcTextSize(tag_buf);
+            draw_list->AddText(ImVec2(marker_pos.x - tag_size.x * 0.5f, marker_pos.y - tag_size.y * 0.5f), marker_col, tag_buf);
+            ImGui::PopFont();
+        }
+    }
+
+    // 处理标记模式下的点击事件（按 0x0303 协议以米为单位发送，左下角原点 Y 向上）
     if (is_marker_mode() && ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         ImGuiIO &io = ImGui::GetIO();
-        ImVec2 mouse_pos = io.MousePos;
-
-        // 将屏幕坐标转换为地图坐标
-        float map_x = (mouse_pos.x - map_min.x) / map_content_width * kMapWidth;
-        float map_y = (mouse_pos.y - map_min.y) / map_content_height * kMapHeight;
-
-        send_map_marker(mqtt_client, map_x, map_y);
+        const ImVec2 field_m = ScreenToFieldMeters(io.MousePos, map_min, window_size);
+        send_map_marker(mqtt_client, field_m.x, field_m.y);
     }
 
     ImGui::End();

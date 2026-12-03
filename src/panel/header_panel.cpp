@@ -18,6 +18,60 @@ const char *GetGameResultName(uint32_t game_result) {
     }
 }
 
+const char *GetGameEndReasonName(uint32_t end_reason) {
+    switch (end_reason) {
+        case 1:
+            return "基地被摧毁";
+        case 2:
+            return "控制度";
+        case 3:
+            return "总伤害";
+        case 4:
+            return "总血量";
+        case 5:
+            return "平局";
+        case 6:
+            return "异常终止";
+        case 7:
+            return "裁判判定";
+        default:
+            return nullptr;
+    }
+}
+
+struct OutpostControlDisplay {
+    const char *tag = "";
+    ImU32 border_color;
+    bool highlight_border = false;
+};
+
+// RM27 协议 p.54: outpost_R/B_status 1=己方完控, 2=己方临控, 3=对方临控, 4=对方完控
+OutpostControlDisplay GetOutpostControlDisplay(uint32_t status,
+                                               bool is_red_team,
+                                               bool is_red_outpost,
+                                               ImU32 red_color,
+                                               ImU32 blue_color) {
+    const ImU32 default_border = is_red_outpost ? red_color : blue_color;
+    if (status < 1 || status > 4) {
+        return {"", default_border, false};
+    }
+    const bool ally_controls = (status == 1 || status == 2);
+    const bool is_full = (status == 1 || status == 4);
+    const bool red_controls = is_red_team ? ally_controls : !ally_controls;
+
+    if (red_controls == is_red_outpost && is_full) {
+        return {"", default_border, false};
+    }
+    if (red_controls) {
+        return {is_full ? " [红控]" : " [红临]",
+                is_full ? red_color : IM_COL32(255, 200, 60, 255),
+                true};
+    }
+    return {is_full ? " [蓝控]" : " [蓝临]",
+            is_full ? blue_color : IM_COL32(255, 200, 60, 255),
+            true};
+}
+
 void ShowHeaderPanel(const State &state) {
     ImGuiWindowFlags window_flags = ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings;
     if (!ImGui::Begin("HeaderWindow", nullptr, window_flags)) {
@@ -74,6 +128,13 @@ void ShowHeaderPanel(const State &state) {
                         const char *game_result_name = GetGameResultName(state.game_status->game_result());
                         if (game_result_name != nullptr) {
                             stage_text_storage = std::string("比赛结算: ") + game_result_name;
+                            if (state.game_status->has_end_reason()) {
+                                if (const char *reason_name = GetGameEndReasonName(state.game_status->end_reason())) {
+                                    stage_text_storage += " (";
+                                    stage_text_storage += reason_name;
+                                    stage_text_storage += ")";
+                                }
+                            }
                             stage_text = stage_text_storage.c_str();
                             break;
                         }
@@ -146,13 +207,15 @@ void ShowHeaderPanel(const State &state) {
     constexpr uint32_t outpost_max_health = 1000;
     constexpr uint32_t base_max_health = 10000;
     const bool is_red_team = !state.robot_static_status.has_value() || state.robot_static_status->robot_id() < 100;
-    uint32_t red_outpost_health = 0, red_base_health = 0, red_base_ctrl = 0;
-    uint32_t blue_outpost_health = 0, blue_base_health = 0, blue_base_ctrl = 0;
+    uint32_t red_outpost_health = 0, red_outpost_status = 0, red_base_health = 0, red_base_ctrl = 0;
+    uint32_t blue_outpost_health = 0, blue_outpost_status = 0, blue_base_health = 0, blue_base_ctrl = 0;
     uint32_t red_cp = 0, blue_cp = 0;
     if (state.global_unit_status.has_value()) {
         const auto &unit = *state.global_unit_status;
         red_outpost_health = unit.outpost_r_health();
+        red_outpost_status = unit.outpost_r_status();
         blue_outpost_health = unit.outpost_b_health();
+        blue_outpost_status = unit.outpost_b_status();
         if (is_red_team) {
             red_base_health = unit.base_health();
             red_base_ctrl = unit.base_shield();
@@ -206,16 +269,30 @@ void ShowHeaderPanel(const State &state) {
         draw_list->AddRectFilled(ImVec2(blue_base_health_left, building_health_top), ImVec2(blue_base_health_left + (blue_base_health_right - blue_base_health_left) * ratio, building_health_bottom), blue_color, rounding, ImDrawFlags_RoundCornersRight);
     }
 
-    // 绘制血条边框
-    draw_list->AddRect(ImVec2(red_outpost_health_left, building_health_top), ImVec2(red_outpost_health_right, building_health_bottom), red_color, rounding, 1.0f, ImDrawFlags_RoundCornersLeft);
-    draw_list->AddRect(ImVec2(red_base_health_left, building_health_top), ImVec2(red_base_health_right, building_health_bottom), red_color, rounding, 1.0f, ImDrawFlags_RoundCornersLeft);
-    draw_list->AddRect(ImVec2(blue_outpost_health_left, building_health_top), ImVec2(blue_outpost_health_right, building_health_bottom), blue_color, rounding, 1.0f, ImDrawFlags_RoundCornersRight);
-    draw_list->AddRect(ImVec2(blue_base_health_left, building_health_top), ImVec2(blue_base_health_right, building_health_bottom), blue_color, rounding, 1.0f, ImDrawFlags_RoundCornersRight);
+    // 绘制血条边框（阵地处于临控或易主状态时加粗高亮警示边框）
+    const ImU32 contested_border_color = IM_COL32(255, 200, 60, 255);
+    const OutpostControlDisplay red_outpost_ctrl = has_unit_status
+                                                           ? GetOutpostControlDisplay(red_outpost_status, is_red_team, true, red_color, blue_color)
+                                                           : OutpostControlDisplay{"", red_color, false};
+    const OutpostControlDisplay blue_outpost_ctrl = has_unit_status
+                                                            ? GetOutpostControlDisplay(blue_outpost_status, is_red_team, false, red_color, blue_color)
+                                                            : OutpostControlDisplay{"", blue_color, false};
+    const bool red_base_contested = has_unit_status && red_base_ctrl == 2;
+    const bool blue_base_contested = has_unit_status && blue_base_ctrl == 2;
 
-    // 血条文本 (RM27: base_shield 为阵地控制状态，不叠加到血量数值；无数据时显示 --)
+    draw_list->AddRect(ImVec2(red_outpost_health_left, building_health_top), ImVec2(red_outpost_health_right, building_health_bottom),
+                       red_outpost_ctrl.border_color, rounding, red_outpost_ctrl.highlight_border ? 2.5f : 1.0f, ImDrawFlags_RoundCornersLeft);
+    draw_list->AddRect(ImVec2(red_base_health_left, building_health_top), ImVec2(red_base_health_right, building_health_bottom),
+                       red_base_contested ? contested_border_color : red_color, rounding, red_base_contested ? 2.5f : 1.0f, ImDrawFlags_RoundCornersLeft);
+    draw_list->AddRect(ImVec2(blue_outpost_health_left, building_health_top), ImVec2(blue_outpost_health_right, building_health_bottom),
+                       blue_outpost_ctrl.border_color, rounding, blue_outpost_ctrl.highlight_border ? 2.5f : 1.0f, ImDrawFlags_RoundCornersRight);
+    draw_list->AddRect(ImVec2(blue_base_health_left, building_health_top), ImVec2(blue_base_health_right, building_health_bottom),
+                       blue_base_contested ? contested_border_color : blue_color, rounding, blue_base_contested ? 2.5f : 1.0f, ImDrawFlags_RoundCornersRight);
+
+    // 血条文本 (RM27: base_shield/outpost_*_status 为阵地控制状态，不叠加到血量数值；无数据时显示 --)
     ImGui::PushFont(ImGui::GetFont(), 16);
     if (has_unit_status) {
-        ImFormatStringToTempBuffer(&text_begin, &text_end, "%u/%u", red_outpost_health, outpost_max_health);
+        ImFormatStringToTempBuffer(&text_begin, &text_end, "%u/%u%s", red_outpost_health, outpost_max_health, red_outpost_ctrl.tag);
     } else {
         ImFormatStringToTempBuffer(&text_begin, &text_end, "--");
     }
@@ -227,7 +304,7 @@ void ShowHeaderPanel(const State &state) {
     }
     AddTextInTheCenterOfRect(draw_list, text_begin, text_end, red_base_health_left, building_health_top, red_base_health_right, building_health_bottom, IM_COL32(255, 255, 255, 255));
     if (has_unit_status) {
-        ImFormatStringToTempBuffer(&text_begin, &text_end, "%u/%u", blue_outpost_health, outpost_max_health);
+        ImFormatStringToTempBuffer(&text_begin, &text_end, "%u/%u%s", blue_outpost_health, outpost_max_health, blue_outpost_ctrl.tag);
     } else {
         ImFormatStringToTempBuffer(&text_begin, &text_end, "--");
     }

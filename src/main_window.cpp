@@ -231,6 +231,11 @@ void UpdateState(State &state) {
     if (removed > 0) {
         SPDLOG_DEBUG("清理过期Buff removed={} remaining={}", removed, state.active_buffs.size());
     }
+    if (state.map_click_info_time.has_value()
+        && (now - *state.map_click_info_time) >= kMapClickMarkerLifetime) {
+        state.map_click_info.reset();
+        state.map_click_info_time.reset();
+    }
 }
 
 void PublishCustomControlIfDue(State &state, RoboGo::io::MqttClient &mqtt_client) {
@@ -396,10 +401,10 @@ void HandleMqttMessage(State &state,
             log_entry.type = 0;
             switch (event.event_id()) {
                 case 1: {
-                    // 击杀事件（参数 1 为被击杀者，参数 2 为击杀者，如"1,101"，代表蓝方英雄击击毁红方英雄）
+                    // RM27 协议 p.57: 参数 1 为被击杀者，参数 2 为击杀者（如 "1,101" 代表蓝方重装击毁红方重装）
                     auto parts = SplitByComma(event.param());
                     if (parts.has_value()) {
-                        log_entry.text = GetRobotName(parts->first) + " 击杀了 " + GetRobotName(parts->second);
+                        log_entry.text = GetRobotName(parts->second) + " 击毁了 " + GetRobotName(parts->first);
                     } else {
                         log_entry.text = "击杀事件: " + event.param();
                     }
@@ -443,24 +448,44 @@ void HandleMqttMessage(State &state,
                     }
                     break;
                 }
-                case 5: {
-                    // RM27: 红方前哨站阵地易主
-                    log_entry.text = "红方前哨站阵地易主" + (event.param().empty() ? "" : (": " + event.param()));
-                    break;
-                }
+                case 5:
                 case 6: {
-                    // RM27: 蓝方前哨站阵地易主
-                    log_entry.text = "蓝方前哨站阵地易主" + (event.param().empty() ? "" : (": " + event.param()));
+                    // RM27 协议 p.57: R/B 前哨阵地控制状态 (1=红方临控, 2=红方完控, 3=蓝方临控, 4=蓝方完控)
+                    const char *zone_name = (event.event_id() == 5) ? "R 前哨阵地" : "B 前哨阵地";
+                    const std::string &param = event.param();
+                    std::string state_name;
+                    if (param == "1") state_name = "红方临时控制";
+                    else if (param == "2") state_name = "红方完全控制";
+                    else if (param == "3") state_name = "蓝方临时控制";
+                    else if (param == "4") state_name = "蓝方完全控制";
+                    else state_name = param;
+                    log_entry.text = std::string(zone_name) + (state_name.empty() ? "控制状态变更" : (": " + state_name));
                     break;
                 }
                 case 7: {
-                    // RM27: 红方基地阵地易主
-                    log_entry.text = "红方基地阵地易主" + (event.param().empty() ? "" : (": " + event.param()));
+                    // RM27 协议 p.57: R 基地阵地控制方 (1=红方完全控制, 2=蓝方临时控制)
+                    const std::string &param = event.param();
+                    if (param == "1") {
+                        log_entry.text = "R 基地阵地: 红方完全控制";
+                    } else if (param == "2") {
+                        log_entry.type = 1;
+                        log_entry.text = "R 基地阵地: 蓝方临时控制";
+                    } else {
+                        log_entry.text = "R 基地阵地控制变更" + (param.empty() ? "" : (": " + param));
+                    }
                     break;
                 }
                 case 8: {
-                    // RM27: 蓝方基地阵地易主
-                    log_entry.text = "蓝方基地阵地易主" + (event.param().empty() ? "" : (": " + event.param()));
+                    // RM27 协议 p.57: B 基地阵地控制方 (1=蓝方完全控制, 2=红方临时控制)
+                    const std::string &param = event.param();
+                    if (param == "1") {
+                        log_entry.text = "B 基地阵地: 蓝方完全控制";
+                    } else if (param == "2") {
+                        log_entry.type = 1;
+                        log_entry.text = "B 基地阵地: 红方临时控制";
+                    } else {
+                        log_entry.text = "B 基地阵地控制变更" + (param.empty() ? "" : (": " + param));
+                    }
                     break;
                 }
                 case 9: {
@@ -709,6 +734,7 @@ void HandleMqttMessage(State &state,
         if (map_click_info.ParseFromString(payload)) {
             log_parse_success(topic, map_click_info);
             state.map_click_info = map_click_info;
+            state.map_click_info_time = std::chrono::steady_clock::now();
         } else {
             log_parse_failure(topic);
         }
@@ -834,11 +860,11 @@ std::string GetRobotName(const std::string &robot_id) {
         case 9:
             suffix = "雷达";
             break;
+        case 10:
+            suffix = "基地";
+            break;
         case 11:
             suffix = "前哨站";
-            break;
-        case 12:
-            suffix = "基地";
             break;
         default:
             suffix = std::to_string(num) + "号";

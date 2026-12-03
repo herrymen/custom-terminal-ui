@@ -24,6 +24,19 @@ def set_video_cutoff_flag(enabled: bool, flag_path: str = VIDEO_CUTOFF_FLAG):
             pass
 
 
+def build_map_click_info_from_cmd(cmd: pb.MapClickCmd) -> pb.MapClickInfo:
+    return pb.MapClickInfo(
+        is_send_all=cmd.is_send_all,
+        robot_id=cmd.robot_id,
+        mode=cmd.mode,
+        enemy_id=cmd.enemy_id,
+        ascii=cmd.ascii,
+        type=cmd.type,
+        map_x=cmd.map_x,
+        map_y=cmd.map_y,
+    )
+
+
 class MockRefereeState:
     def __init__(self, flag_path: str | None = VIDEO_CUTOFF_FLAG):
         self.lock = threading.Lock()
@@ -253,6 +266,17 @@ def main():
             cmd = pb.RobotPerformanceSelectionCommand()
             cmd.ParseFromString(msg.payload)
             sim.on_performance_selection(cmd.shooter, cmd.chassis)
+        elif msg.topic == "MapClickCmd":
+            cmd = pb.MapClickCmd()
+            cmd.ParseFromString(msg.payload)
+            info = build_map_click_info_from_cmd(cmd)
+            cli.publish("MapClickInfo", info.SerializeToString(), qos=0)
+            print(
+                f"[RM27 地图标点] type={cmd.type} mode={cmd.mode} "
+                f"pos=({cmd.map_x:.2f}m, {cmd.map_y:.2f}m) enemy={cmd.enemy_id} -> 已回环 MapClickInfo",
+                flush=True,
+            )
+            return
         print(f"[RM27 上行指令] topic={msg.topic}, bytes={len(msg.payload)}", flush=True)
 
     client.on_connect = on_connect
@@ -307,7 +331,7 @@ def main():
                     base_health=10000, base_status=0, base_shield=1,
                     outpost_R_health=1000, outpost_R_status=1,
                     enemy_base_health=10000, enemy_base_status=0, enemy_base_shield=1,
-                    outpost_B_health=1000, outpost_B_status=1,
+                    outpost_B_health=1000, outpost_B_status=4,
                     robot_health=[450, snap["hp"], 200, 400, 450, 200, 200, 400],
                     robot_bullets=[20, snap["remaining_ammo"], 200, 400],
                     total_damage_ally=0,

@@ -393,6 +393,11 @@ int RunApplication(platform::PlatformBackend &platform_backend, const LaunchOpti
             background_services.ProcessMessages(state);
             background_services.DrainCustomVideoLogs(state);
             UpdateState(state);
+            if (background_services.mqtt_client().get_connection_state()
+                != RoboGo::io::MqttClient::ConnectionState::Connected) {
+                state.overheat_video_cutoff = false;
+                state.shooter_perm_locked = false;
+            }
             PublishCustomControlIfDue(state, background_services.mqtt_client());
             UploadLatestVideoFrames(platform_backend,
                                     background_services,

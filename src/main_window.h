@@ -56,6 +56,10 @@ struct State {
     bool auto_aim = false;
     bool gyro = false;
 
+    // RM27 5.1.3 超热量锁存态（只读展示，不干扰官方真实图传）
+    bool overheat_video_cutoff = false; // Q1 > Q0 触发，直到 Q1 == 0 解除
+    bool shooter_perm_locked = false;   // Q1 >= Q2 触发，当局永久锁定（换局/退登复位）
+
     // 机器人状态（按 robot_id - 1 索引；RM27 活跃地面单位：0=重装(1), 2=步兵(3), 3=步兵(4), 6=哨兵(7)）
     RobotStatus red_robots[9];
     RobotStatus blue_robots[9];

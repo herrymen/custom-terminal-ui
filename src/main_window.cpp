@@ -134,7 +134,7 @@ bool ShowMainWindow(const State &state,
     ImGui::SetNextWindowSize(ImVec2(viewport->Size.x, viewport->Size.y * 0.15f));
     ShowHeaderPanel(state);
 
-    float robot_status_panel_height = font_size * 10 + style.SeparatorSize + 4.0f * 4 + style.ItemSpacing.y * 10 + style.WindowPadding.y * 2;
+    float robot_status_panel_height = font_size * 11 + style.SeparatorSize + 4.0f * 4 + style.ItemSpacing.y * 11 + style.WindowPadding.y * 2;
     ImGui::SetNextWindowPos(ImVec2(0, viewport->Size.y - robot_status_panel_height), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(viewport->Size.x * 0.2f, robot_status_panel_height));
     ShowRobotStatusPanel(state);
@@ -298,6 +298,12 @@ void HandleMqttMessage(State &state,
         GameStatus game_status;
         if (game_status.ParseFromString(payload)) {
             log_parse_success(topic, game_status);
+            const bool round_changed = state.game_status.has_value()
+                                       && state.game_status->current_round() != game_status.current_round();
+            if (round_changed || game_status.current_stage() < 4) {
+                state.overheat_video_cutoff = false;
+                state.shooter_perm_locked = false;
+            }
             state.game_status = game_status;
         } else {
             log_parse_failure(topic);
@@ -578,6 +584,31 @@ void HandleMqttMessage(State &state,
         if (robot_dynamic_status.ParseFromString(payload)) {
             log_parse_success(topic, robot_dynamic_status);
             state.robot_dynamic_status = robot_dynamic_status;
+
+            // RM27 5.1.3 状态锁存：Q1 > Q0 断图传直到 Q1 == 0；Q1 >= Q2 当局永久锁枪
+            if (state.robot_static_status.has_value() && state.robot_static_status->max_heat() > 0) {
+                const uint32_t robot_id = state.robot_static_status->robot_id();
+                const bool is_heavy = (robot_id == 1 || robot_id == 101);
+                const float q0 = static_cast<float>(state.robot_static_status->max_heat());
+                const float q2 = q0 + (is_heavy ? 200.0f : 100.0f);
+                const float cur_heat = robot_dynamic_status.current_heat();
+
+                if (cur_heat >= q2) {
+                    if (!state.shooter_perm_locked) {
+                        AppendSystemLog(state, 2, "严重超热量(>=Q2)！发射机构当局永久锁定");
+                    }
+                    state.shooter_perm_locked = true;
+                    state.overheat_video_cutoff = true;
+                } else if (cur_heat > q0) {
+                    if (!state.overheat_video_cutoff) {
+                        AppendSystemLog(state, 1, "超热量(>Q0)！锁枪并断开图传，等待热量归零");
+                    }
+                    state.overheat_video_cutoff = true;
+                } else if (state.overheat_video_cutoff && cur_heat <= 0.01f) {
+                    state.overheat_video_cutoff = false;
+                    AppendSystemLog(state, 0, "热量已归零，图传恢复");
+                }
+            }
         } else {
             log_parse_failure(topic);
         }

@@ -76,7 +76,7 @@ void ShowCrosshair(const State &state) {
     // RM2027 5.1.3: 17mm Q2=Q0+100, 42mm Q2=Q0+200
     const float q2_heat = max_heat + (is_heavy ? 200.0f : 100.0f);
 
-    const float cur_buf = has_dyn ? static_cast<float>(state.robot_dynamic_status->current_buffer_energy()) : 60.0f;
+    const float cur_buf = has_dyn ? static_cast<float>(state.robot_dynamic_status->current_buffer_energy()) : 0.0f;
     const float max_buf = (has_sta && state.robot_static_status->max_buffer_energy() > 0)
                                   ? static_cast<float>(state.robot_static_status->max_buffer_energy())
                                   : 60.0f;
@@ -94,9 +94,12 @@ void ShowCrosshair(const State &state) {
     const float heat_ratio_q2 = std::clamp(cur_heat / q2_heat, 0.0f, 1.0f);
     const float q0_ratio_on_arc = std::clamp(max_heat / q2_heat, 0.1f, 0.95f);
 
-    if (heat_ratio_q2 > 0.005f) {
+    const bool heat_cutoff_active = state.overheat_video_cutoff || (has_dyn && has_sta && cur_heat > max_heat);
+    const bool perm_lock_active = state.shooter_perm_locked || (has_dyn && has_sta && cur_heat >= q2_heat);
+
+    if (has_dyn && heat_ratio_q2 > 0.005f) {
         ImU32 heat_col = IM_COL32(70, 230, 120, 230);
-        if (cur_heat > max_heat) {
+        if (perm_lock_active || heat_cutoff_active) {
             heat_col = blink_on ? IM_COL32(255, 30, 30, 255) : IM_COL32(255, 120, 40, 230);
         } else if (cur_heat > max_heat * 0.8f) {
             heat_col = IM_COL32(255, 85, 50, 235);
@@ -113,15 +116,22 @@ void ShowCrosshair(const State &state) {
     const ImVec2 q0_out(center.x + (arc_radius + 6.0f) * std::cos(q0_angle), center.y + (arc_radius + 6.0f) * std::sin(q0_angle));
     draw_list->AddLine(q0_in, q0_out, IM_COL32(255, 60, 60, 255), 2.5f);
 
-    // 超热量断图传居中应急倒计时（RM2027 5.1.3：Q1>Q0 断开图传直到 Q1=0）
-    if (has_dyn && cur_heat > max_heat) {
+    // RM2027 5.1.3：Q1>Q0 断开图传直到 Q1=0；Q1>=Q2 发射机构当局永久锁定
+    if (perm_lock_active && heat_cutoff_active) {
         char warn_buf[96];
         const float recover_sec = cur_heat / cool_rate;
-        if (cur_heat >= q2_heat) {
-            std::snprintf(warn_buf, sizeof(warn_buf), "严重超热量(>=Q2) 发射机构当局永久锁定!");
-        } else {
-            std::snprintf(warn_buf, sizeof(warn_buf), "超热量锁枪/断图传! 归零倒计时: %.1fs", recover_sec);
-        }
+        DrawCenteredText(draw_list, ImVec2(center.x, center.y - arc_radius - 46.0f),
+                         "发射机构已当局永久锁定 (>=Q2)!", IM_COL32(255, 45, 45, 255));
+        std::snprintf(warn_buf, sizeof(warn_buf), "超热量断图传! 图传归零恢复倒计时: %.1fs", recover_sec);
+        DrawCenteredText(draw_list, ImVec2(center.x, center.y - arc_radius - 26.0f),
+                         warn_buf, blink_on ? IM_COL32(255, 50, 50, 255) : IM_COL32(255, 210, 60, 255));
+    } else if (perm_lock_active) {
+        DrawCenteredText(draw_list, ImVec2(center.x, center.y - arc_radius - 26.0f),
+                         "发射机构已当局永久锁定!", IM_COL32(255, 45, 45, 255));
+    } else if (heat_cutoff_active) {
+        char warn_buf[96];
+        const float recover_sec = cur_heat / cool_rate;
+        std::snprintf(warn_buf, sizeof(warn_buf), "超热量锁枪/断图传! 归零倒计时: %.1fs", recover_sec);
         DrawCenteredText(draw_list, ImVec2(center.x, center.y - arc_radius - 26.0f),
                          warn_buf, blink_on ? IM_COL32(255, 50, 50, 255) : IM_COL32(255, 210, 60, 255));
     }
@@ -133,7 +143,7 @@ void ShowCrosshair(const State &state) {
     draw_list->PathStroke(bg_arc_col, arc_thickness + 2.0f, ImDrawFlags_None);
 
     const float buf_ratio = std::clamp(cur_buf / max_buf, 0.0f, 1.0f);
-    if (buf_ratio > 0.005f) {
+    if (has_dyn && buf_ratio > 0.005f) {
         ImU32 buf_col = IM_COL32(70, 200, 255, 230);
         if (cur_buf <= 10.0f) {
             buf_col = blink_on ? IM_COL32(255, 45, 45, 255) : IM_COL32(255, 160, 40, 230);

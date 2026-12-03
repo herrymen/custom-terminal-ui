@@ -9,6 +9,7 @@ import sys
 TARGET_HOST = "127.0.0.1"
 TARGET_PORT = 3334
 MAX_PAYLOAD = 1392
+VIDEO_CUTOFF_FLAG = "/tmp/robogo_video_cutoff"
 START_CODE_RE = re.compile(b"\x00\x00\x00?\x01")
 # H.265 Access Unit Delimiter：附加在帧尾，强制 RoboGo 的 av_parser_parse2 立即吐出当前帧解码
 HEVC_AUD_TRAILER = b"\x00\x00\x00\x01\x46\x01\x50"
@@ -101,7 +102,7 @@ def build_ffmpeg_cmd(source=None):
         "-b:v", bitrate,
         "-maxrate", bitrate,
         "-bufsize", default_bufsize,
-        "-g", "30",
+        "-g", "15",
         "-bf", "0",
         "-rc-lookahead", "0",
         "-pix_fmt", "yuv420p",
@@ -112,7 +113,7 @@ def build_ffmpeg_cmd(source=None):
         enc_name = f"hevc_nvenc ({bitrate})"
     else:
         x265_params = (
-            "keyint=30:min-keyint=30:repeat-headers=1:bframes=0:slices=1:"
+            "keyint=15:min-keyint=15:repeat-headers=1:bframes=0:slices=1:"
             "frame-threads=1:rc-lookahead=0:scenecut=0:sao=0:crf=21:log-level=error"
         )
         enc_args = [
@@ -163,6 +164,7 @@ def main():
     completed_frames = []
     frame_id = 0
     has_vcl = False
+    wait_for_keyframe = False
 
     def process_nal(nal_with_sc, sc_len):
         nonlocal has_vcl
@@ -184,8 +186,13 @@ def main():
             has_vcl = True
 
     def flush_completed():
-        nonlocal frame_id
+        nonlocal frame_id, wait_for_keyframe
         if not completed_frames:
+            return
+        # RM27 5.1.3 超热量断图传：暂停发送 UDP 3334，继续排空管道，恢复时对齐最新 IDR 关键帧防花屏
+        if os.path.exists(VIDEO_CUTOFF_FLAG):
+            completed_frames.clear()
+            wait_for_keyframe = True
             return
         if live_cam and len(completed_frames) > 2:
             kf_idx = None
@@ -197,6 +204,10 @@ def main():
         else:
             frames_to_send = completed_frames
         for f in frames_to_send:
+            if wait_for_keyframe:
+                if not is_keyframe(f):
+                    continue
+                wait_for_keyframe = False
             frame_id = (frame_id + 1) & 0xFFFF
             send_frame(sock, frame_id, f)
         completed_frames.clear()

@@ -140,8 +140,8 @@ void update_keyboard_mouse_state(RoboGo::io::MqttClient &mqtt_client) {
     keyboard_value[11] = ImGui::IsKeyPressed(ImGuiKey_Z);
     keyboard_value[12] = ImGui::IsKeyPressed(ImGuiKey_X);
     keyboard_value[13] = ImGui::IsKeyPressed(ImGuiKey_C);
-    keyboard_value[14] = ImGui::IsKeyPressed(ImGuiKey_V);
-    keyboard_value[15] = ImGui::IsKeyPressed(ImGuiKey_B);
+    keyboard_value[14] = ImGui::IsKeyDown(ImGuiKey_V);
+    keyboard_value[15] = ImGui::IsKeyDown(ImGuiKey_B);
     KeyboardMouseControl keyboard_mouse_control;
     keyboard_mouse_control.set_mouse_x(mouse_x);
     keyboard_mouse_control.set_mouse_y(-mouse_y);

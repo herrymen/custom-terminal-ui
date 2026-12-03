@@ -53,38 +53,77 @@ void ShowRobotStatusPanel(const State &state) {
                                     ? static_cast<float>(cur_exp) / static_cast<float>(cur_exp + need_exp)
                                     : 0.0f;
 
-    // 1. 血量条
-    ImVec4 hp_col = hp_ratio < 0.3f ? ImVec4(1.0f, 0.15f, 0.15f, 1.0f) : ImVec4(1.0f, 0.35f, 0.35f, 1.0f);
-    ImGui::TextColored(hp_col, "血量: %u/%u (Lv.%u)", cur_hp, max_hp, level);
-    ShowProgressBar(hp_col, hp_ratio, content_avail.x, bar_h);
+    const ImVec4 no_data_col(0.6f, 0.6f, 0.6f, 1.0f);
+
+    // 1. 血量条（未读取到裁判系统时保留 UI 外框与空条，不显示假数值/假告警）
+    if (has_dyn) {
+        ImVec4 hp_col = (max_hp > 0 && hp_ratio < 0.3f) ? ImVec4(1.0f, 0.15f, 0.15f, 1.0f) : ImVec4(1.0f, 0.35f, 0.35f, 1.0f);
+        ImGui::TextColored(hp_col, "血量: %u/%u (Lv.%u)", cur_hp, max_hp, level);
+        ShowProgressBar(hp_col, hp_ratio, content_avail.x, bar_h);
+    } else {
+        ImGui::TextColored(no_data_col, "血量: --");
+        ShowProgressBar(no_data_col, 0.0f, content_avail.x, bar_h);
+    }
 
     // 2. 60J 缓冲能量条（防断电 5s）
-    ImVec4 buf_col = cur_buf <= 10 ? ImVec4(1.0f, 0.25f, 0.25f, 1.0f) : ImVec4(0.3f, 0.75f, 1.0f, 1.0f);
-    ImGui::TextColored(buf_col, "缓冲能量: %u/%u J%s", cur_buf, max_buf, cur_buf <= 10 ? " [防断电5s!]" : "");
-    ShowProgressBar(buf_col, buf_ratio, content_avail.x, bar_h);
+    if (has_dyn) {
+        ImVec4 buf_col = cur_buf <= 10 ? ImVec4(1.0f, 0.25f, 0.25f, 1.0f) : ImVec4(0.3f, 0.75f, 1.0f, 1.0f);
+        ImGui::TextColored(buf_col, "缓冲能量: %u/%u J%s", cur_buf, max_buf, cur_buf <= 10 ? " [防断电5s!]" : "");
+        ShowProgressBar(buf_col, buf_ratio, content_avail.x, bar_h);
+    } else {
+        ImGui::TextColored(no_data_col, "缓冲能量: --");
+        ShowProgressBar(no_data_col, 0.0f, content_avail.x, bar_h);
+    }
 
-    // 3. 射击热量条（RM27: 超 Q0 断图传，超 Q2 永久锁枪）
-    ImVec4 heat_col = cur_heat > static_cast<float>(max_heat)
-                              ? ImVec4(1.0f, 0.15f, 0.15f, 1.0f)
-                              : (heat_ratio > 0.8f ? ImVec4(1.0f, 0.5f, 0.2f, 1.0f) : ImVec4(0.3f, 0.9f, 0.45f, 1.0f));
-    ImGui::TextColored(heat_col, "热量: %.0f/%u (冷%.0f/s 死线%u)", cur_heat, max_heat, cool_rate, q2_heat);
-    ShowProgressBar(heat_col, heat_ratio, content_avail.x, bar_h);
+    // 3. 射击热量条（RM27: 超 Q0 断图传直到归零，超 Q2 当局永久锁枪）
+    if (has_dyn) {
+        const bool is_overheat = state.overheat_video_cutoff || (max_heat > 0 && cur_heat > static_cast<float>(max_heat));
+        ImVec4 heat_col = (state.shooter_perm_locked || is_overheat)
+                                  ? ImVec4(1.0f, 0.15f, 0.15f, 1.0f)
+                                  : (heat_ratio > 0.8f ? ImVec4(1.0f, 0.5f, 0.2f, 1.0f) : ImVec4(0.3f, 0.9f, 0.45f, 1.0f));
+        if (state.shooter_perm_locked) {
+            ImGui::TextColored(heat_col, "热量: %.0f/%u [已永久锁枪]", cur_heat, max_heat);
+        } else if (is_overheat) {
+            const float recover_sec = cur_heat / std::max(cool_rate, 0.1f);
+            ImGui::TextColored(heat_col, "热量: %.0f/%u [断图传 %.1fs]", cur_heat, max_heat, recover_sec);
+        } else {
+            ImGui::TextColored(heat_col, "热量: %.0f/%u (冷%.0f/s 死线%u)", cur_heat, max_heat, cool_rate, q2_heat);
+        }
+        ShowProgressBar(heat_col, heat_ratio, content_avail.x, bar_h);
+        if (state.shooter_perm_locked) {
+            ImGui::TextColored(ImVec4(1.0f, 0.15f, 0.15f, 1.0f), "发射机构已永久锁定!");
+        }
+    } else {
+        ImGui::TextColored(no_data_col, "热量: --");
+        ShowProgressBar(no_data_col, 0.0f, content_avail.x, bar_h);
+    }
 
     // 4. 经验条
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "经验: %u (距升级 %u)", cur_exp, need_exp);
-    ShowProgressBar(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), exp_ratio, content_avail.x, 3.0f);
+    if (has_dyn) {
+        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "经验: %u (距升级 %u)", cur_exp, need_exp);
+        ShowProgressBar(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), exp_ratio, content_avail.x, 3.0f);
+    } else {
+        ImGui::TextColored(no_data_col, "经验: --");
+        ShowProgressBar(no_data_col, 0.0f, content_avail.x, 3.0f);
+    }
 
     // 5. 允许发弹量 + 25m/s 射速防锁枪监控
-    const uint32_t remaining_ammo = has_dyn ? state.robot_dynamic_status->remaining_ammo() : 0;
-    const float fire_speed = has_dyn ? state.robot_dynamic_status->last_projectile_fire_rate() : 0.0f;
-    const float speed_limit = is_heavy ? 16.5f : 25.0f;
-    ImVec4 speed_col = fire_speed >= speed_limit - 0.5f
-                               ? ImVec4(1.0f, 0.2f, 0.2f, 1.0f)
-                               : (fire_speed >= speed_limit - 1.5f ? ImVec4(1.0f, 0.8f, 0.2f, 1.0f)
-                                                                   : ImVec4(0.5f, 0.85f, 1.0f, 1.0f));
-    ImGui::TextColored(ImVec4(0.5f, 0.85f, 1.0f, 1.0f), "余弹: %u", remaining_ammo);
-    ImGui::SameLine(content_avail.x * 0.45f);
-    ImGui::TextColored(speed_col, "射速: %.1f/%.1f", fire_speed, speed_limit);
+    if (has_dyn) {
+        const uint32_t remaining_ammo = state.robot_dynamic_status->remaining_ammo();
+        const float fire_speed = state.robot_dynamic_status->last_projectile_fire_rate();
+        const float speed_limit = is_heavy ? 16.5f : 25.0f;
+        ImVec4 speed_col = fire_speed >= speed_limit - 0.5f
+                                   ? ImVec4(1.0f, 0.2f, 0.2f, 1.0f)
+                                   : (fire_speed >= speed_limit - 1.5f ? ImVec4(1.0f, 0.8f, 0.2f, 1.0f)
+                                                                       : ImVec4(0.5f, 0.85f, 1.0f, 1.0f));
+        ImGui::TextColored(ImVec4(0.5f, 0.85f, 1.0f, 1.0f), "余弹: %u", remaining_ammo);
+        ImGui::SameLine(content_avail.x * 0.45f);
+        ImGui::TextColored(speed_col, "射速: %.1f/%.1f", fire_speed, speed_limit);
+    } else {
+        ImGui::TextColored(no_data_col, "余弹: --");
+        ImGui::SameLine(content_avail.x * 0.45f);
+        ImGui::TextColored(no_data_col, "射速: --");
+    }
     ImGui::Spacing();
 
     // 6. 状态指示灯（去掉 RM26 部署模式，加入脱战与远程补给灯）

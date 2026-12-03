@@ -22,6 +22,7 @@ sudo pkill -9 mosquitto 2>/dev/null || true
 pkill -f mock_video_streamer.py 2>/dev/null || true
 pkill -f mock_server.py 2>/dev/null || true
 pkill -f mock_server_rm27.py 2>/dev/null || true
+rm -f /tmp/robogo_video_cutoff
 
 if [[ "$MOCK_ONLY" == false ]]; then
     echo "[2/4] 增量编译 RoboGo..."
@@ -41,7 +42,7 @@ cleanup() {
     [[ -n "${VIDEO_PID:-}" ]] && pkill -P "$VIDEO_PID" 2>/dev/null || true
     [[ -n "${VIDEO_PID:-}" ]] && kill "$VIDEO_PID" 2>/dev/null || true
     [[ -n "${MOSQ_PID:-}" ]] && kill "$MOSQ_PID" 2>/dev/null || true
-    rm -f "$MOSQ_CONF"
+    rm -f "$MOSQ_CONF" /tmp/robogo_video_cutoff
     echo "[清理] 已全部退出。"
 }
 trap cleanup EXIT INT TERM

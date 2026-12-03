@@ -1,119 +1,116 @@
 #include "robot_status_panel.h"
 
+#include <algorithm>
+#include <iterator>
+
 void ShowProgressBar(const ImVec4 &bar_color, float ratio, float width, float height) {
     ImGui::PushStyleColor(ImGuiCol_PlotHistogram, bar_color);
-    ImGui::ProgressBar(ratio, ImVec2(width, height), "");
+    ImGui::ProgressBar(std::clamp(ratio, 0.0f, 1.0f), ImVec2(width, height), "");
     ImGui::PopStyleColor();
     ImGui::Spacing();
 }
 
 void ShowRobotStatusPanel(const State &state) {
-    ImGuiWindowFlags window_flags = ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings;
+    ImGuiWindowFlags window_flags = ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDecoration |
+                                    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBackground |
+                                    ImGuiWindowFlags_NoSavedSettings;
     if (!ImGui::Begin("VehicleStatusPanel", nullptr, window_flags)) {
         ImGui::End();
         return;
     }
 
-    // 获取可用内容区域大小
     ImVec2 content_avail = ImGui::GetContentRegionAvail();
-    float progress_bar_height = 4.0f;
+    const float bar_h = 5.0f;
 
-    // Panel 标题
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-    ImGui::Text("机器人状态");
-    ImGui::PopStyleColor();
+    ImGui::TextColored(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), "机器人状态 (RM27)");
     ImGui::Separator();
     ImGui::Spacing();
 
-    // TODO show buffer energy bar
-    uint32_t current_health, max_health, current_energy, max_energy, current_experience, experience_for_upgrade, level;
-    float health_ratio, energy_ratio, experience_ratio;
-    if (state.robot_static_status.has_value() && state.robot_dynamic_status.has_value()) {
-        current_health = state.robot_dynamic_status->current_health();
-        max_health = state.robot_static_status->max_health();
-        health_ratio = static_cast<float>(current_health) / static_cast<float>(max_health);
-        current_energy = state.robot_dynamic_status->current_chassis_energy();
-        max_energy = state.robot_static_status->max_chassis_energy();
-        energy_ratio = static_cast<float>(current_energy) / static_cast<float>(max_energy);
-        current_experience = state.robot_dynamic_status->current_experience();
-        experience_for_upgrade = state.robot_dynamic_status->experience_for_upgrade();
-        level = state.robot_static_status->level();
-        experience_ratio = static_cast<float>(current_experience) / static_cast<float>(experience_for_upgrade);
-    } else {
-        current_health = 0;
-        max_health = 0;
-        current_energy = 0;
-        max_energy = 0;
-        current_experience = 0;
-        experience_for_upgrade = 0;
-        level = 0;
-        health_ratio = 0.0f;
-        energy_ratio = 0.0f;
-        experience_ratio = 0.0f;
-    }
+    const bool has_dyn = state.robot_dynamic_status.has_value();
+    const bool has_sta = state.robot_static_status.has_value();
+    const bool is_heavy = has_sta && (state.robot_static_status->robot_id() == 1 || state.robot_static_status->robot_id() == 101);
 
-    // 血条
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1.0f));
-    ImGui::Text("血量: %d/%d", current_health, max_health);
-    ImGui::PopStyleColor();
-    ShowProgressBar(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), health_ratio, content_avail.x, progress_bar_height);
+    const uint32_t cur_hp = has_dyn ? state.robot_dynamic_status->current_health() : 0;
+    const uint32_t max_hp = has_sta ? state.robot_static_status->max_health() : 0;
+    const float hp_ratio = max_hp > 0 ? static_cast<float>(cur_hp) / static_cast<float>(max_hp) : 0.0f;
 
-    // 能量条
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3f, 0.7f, 1.0f, 1.0f));
-    ImGui::Text("能量: %d/%d", current_energy, max_energy);
-    ImGui::PopStyleColor();
-    ShowProgressBar(ImVec4(0.3f, 0.7f, 1.0f, 1.0f), energy_ratio, content_avail.x, progress_bar_height);
+    const uint32_t cur_buf = has_dyn ? state.robot_dynamic_status->current_buffer_energy() : 0;
+    const uint32_t max_buf = (has_sta && state.robot_static_status->max_buffer_energy() > 0)
+                                     ? state.robot_static_status->max_buffer_energy()
+                                     : 60;
+    const float buf_ratio = static_cast<float>(cur_buf) / static_cast<float>(max_buf);
 
-    // 经验条
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1.0f));
-    ImGui::Text("经验: %d/%d (等级: %d)", current_experience, experience_for_upgrade, level);
-    ImGui::PopStyleColor();
-    ShowProgressBar(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), experience_ratio, content_avail.x, progress_bar_height);
+    const float cur_heat = has_dyn ? state.robot_dynamic_status->current_heat() : 0.0f;
+    const uint32_t max_heat = has_sta ? state.robot_static_status->max_heat() : 0;
+    const float cool_rate = has_sta ? state.robot_static_status->heat_cooldown_rate() : 0.0f;
+    const uint32_t q2_heat = max_heat + (is_heavy ? 200u : 100u);
+    const float heat_ratio = max_heat > 0 ? cur_heat / static_cast<float>(max_heat) : 0.0f;
 
-    // 允许发弹量
-    uint32_t remaining_ammo;
-    if (state.robot_dynamic_status.has_value()) {
-        remaining_ammo = state.robot_dynamic_status->remaining_ammo();
-    } else {
-        remaining_ammo = 0;
-    }
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.8f, 1.0f, 1.0f));
-    ImGui::Text("允许发弹量: %d", remaining_ammo);
-    ImGui::PopStyleColor();
+    const uint32_t cur_exp = has_dyn ? state.robot_dynamic_status->current_experience() : 0;
+    const uint32_t need_exp = has_dyn ? state.robot_dynamic_status->experience_for_upgrade() : 0;
+    const uint32_t level = has_sta ? state.robot_static_status->level() : 0;
+    const float exp_ratio = (cur_exp + need_exp) > 0
+                                    ? static_cast<float>(cur_exp) / static_cast<float>(cur_exp + need_exp)
+                                    : 0.0f;
+
+    // 1. 血量条
+    ImVec4 hp_col = hp_ratio < 0.3f ? ImVec4(1.0f, 0.15f, 0.15f, 1.0f) : ImVec4(1.0f, 0.35f, 0.35f, 1.0f);
+    ImGui::TextColored(hp_col, "血量: %u/%u (Lv.%u)", cur_hp, max_hp, level);
+    ShowProgressBar(hp_col, hp_ratio, content_avail.x, bar_h);
+
+    // 2. 60J 缓冲能量条（防断电 5s）
+    ImVec4 buf_col = cur_buf <= 10 ? ImVec4(1.0f, 0.25f, 0.25f, 1.0f) : ImVec4(0.3f, 0.75f, 1.0f, 1.0f);
+    ImGui::TextColored(buf_col, "缓冲能量: %u/%u J%s", cur_buf, max_buf, cur_buf <= 10 ? " [防断电5s!]" : "");
+    ShowProgressBar(buf_col, buf_ratio, content_avail.x, bar_h);
+
+    // 3. 射击热量条（RM27: 超 Q0 断图传，超 Q2 永久锁枪）
+    ImVec4 heat_col = cur_heat > static_cast<float>(max_heat)
+                              ? ImVec4(1.0f, 0.15f, 0.15f, 1.0f)
+                              : (heat_ratio > 0.8f ? ImVec4(1.0f, 0.5f, 0.2f, 1.0f) : ImVec4(0.3f, 0.9f, 0.45f, 1.0f));
+    ImGui::TextColored(heat_col, "热量: %.0f/%u (冷%.0f/s 死线%u)", cur_heat, max_heat, cool_rate, q2_heat);
+    ShowProgressBar(heat_col, heat_ratio, content_avail.x, bar_h);
+
+    // 4. 经验条
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "经验: %u (距升级 %u)", cur_exp, need_exp);
+    ShowProgressBar(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), exp_ratio, content_avail.x, 3.0f);
+
+    // 5. 允许发弹量 + 25m/s 射速防锁枪监控
+    const uint32_t remaining_ammo = has_dyn ? state.robot_dynamic_status->remaining_ammo() : 0;
+    const float fire_speed = has_dyn ? state.robot_dynamic_status->last_projectile_fire_rate() : 0.0f;
+    const float speed_limit = is_heavy ? 16.5f : 25.0f;
+    ImVec4 speed_col = fire_speed >= speed_limit - 0.5f
+                               ? ImVec4(1.0f, 0.2f, 0.2f, 1.0f)
+                               : (fire_speed >= speed_limit - 1.5f ? ImVec4(1.0f, 0.8f, 0.2f, 1.0f)
+                                                                   : ImVec4(0.5f, 0.85f, 1.0f, 1.0f));
+    ImGui::TextColored(ImVec4(0.5f, 0.85f, 1.0f, 1.0f), "余弹: %u", remaining_ammo);
+    ImGui::SameLine(content_avail.x * 0.45f);
+    ImGui::TextColored(speed_col, "射速: %.1f/%.1f", fire_speed, speed_limit);
     ImGui::Spacing();
 
-    // 指示灯
-    bool is_auto_aim = state.auto_aim;
-    bool is_gyro = state.gyro;
-    bool is_deploy_mode;
-    if (state.deploy_mode_status_sync.has_value()) {
-        is_deploy_mode = state.deploy_mode_status_sync->status() == 1;
-    } else {
-        is_deploy_mode = false;
-    }
+    // 6. 状态指示灯（去掉 RM26 部署模式，加入脱战与远程补给灯）
+    const bool is_ooc = has_dyn && state.robot_dynamic_status->is_out_of_combat();
+    const bool can_remote = has_dyn && (state.robot_dynamic_status->can_remote_heal() || state.robot_dynamic_status->can_remote_ammo());
+    const ImVec4 on_col(0.2f, 1.0f, 0.4f, 1.0f);
+    const ImVec4 off_col(0.45f, 0.45f, 0.45f, 1.0f);
 
-    float text_width1 = ImGui::CalcTextSize("指示灯: ").x;
-    float text_width2 = ImGui::CalcTextSize("自瞄").x;
-    float text_width3 = ImGui::CalcTextSize("小陀螺").x;
-    float text_width4 = ImGui::CalcTextSize("部署模式").x;
-    float indicator_spacing = (content_avail.x - text_width1 - text_width2 - text_width3 - text_width4) / 4.0f;
-    ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "指示灯: ");
-    ImGui::SameLine(text_width1 + indicator_spacing);
-    ImGui::TextColored(is_auto_aim ? ImVec4(0.2f, 1.0f, 0.4f, 1.0f) : ImVec4(0.5, 0.5, 0.5, 1), "自瞄");
-    ImGui::SameLine(text_width1 + text_width2 + indicator_spacing * 2);
-    ImGui::TextColored(is_gyro ? ImVec4(0.2f, 1.0f, 0.4f, 1.0f) : ImVec4(0.5, 0.5, 0.5, 1), "小陀螺");
-    ImGui::SameLine(text_width1 + text_width2 + text_width3 + indicator_spacing * 3);
-    ImGui::TextColored(is_deploy_mode ? ImVec4(0.2f, 1.0f, 0.4f, 1.0f) : ImVec4(0.5, 0.5, 0.5, 1), "部署模式");
+    ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "状态:");
+    ImGui::SameLine();
+    ImGui::TextColored(state.auto_aim ? on_col : off_col, "自瞄");
+    ImGui::SameLine();
+    ImGui::TextColored(state.gyro ? on_col : off_col, "小陀螺");
+    ImGui::SameLine();
+    ImGui::TextColored(is_ooc ? on_col : off_col, "脱战");
+    ImGui::SameLine();
+    ImGui::TextColored(can_remote ? on_col : off_col, "可远补");
     ImGui::Spacing();
 
-    // 设备连接状态
+    // 7. 关键模块离线告警（按 RM27 去掉激光检测）
     const char *module_names[] = {
             "主控", "电源管理", "图传", "RFID", "UWB",
-            "装甲板", "小弹丸", "大弹丸", "超级电容", "灯条",
-            "激光检测"};
+            "装甲板(扣血)", "17mm测速(锁枪)", "42mm测速", "超电(扣血)", "灯条"};
 
+    ImGui::TextColored(ImVec4(0.8f, 0.4f, 1.0f, 1.0f), "离线模块: ");
     ImGui::SameLine(0, 0);
-    ImGui::TextColored(ImVec4(0.8f, 0.4f, 1.0f, 1.0f), "未连接设备: ");
 
     if (state.robot_module_status.has_value()) {
         uint32_t module_status[] = {
@@ -126,27 +123,25 @@ void ShowRobotStatusPanel(const State &state) {
                 state.robot_module_status->small_shooter(),
                 state.robot_module_status->big_shooter(),
                 state.robot_module_status->capacitor(),
-                state.robot_module_status->light_strip(),
-                state.robot_module_status->laser_detection_module()};
+                state.robot_module_status->light_strip()};
         static_assert(std::size(module_names) == std::size(module_status));
 
-        ImGui::SameLine(0, 0);
         ImGuiTextBuffer buffer;
         for (size_t i = 0; i < std::size(module_names); i++) {
+            // 步兵不装 42mm 测速（下标 7），重装不装 17mm 测速（下标 6），避免误报
+            if (!is_heavy && i == 7) continue;
+            if (is_heavy && i == 6) continue;
             if (module_status[i] != 1) {
-                if (!buffer.empty()) {
-                    buffer.append(", ");
-                }
+                if (!buffer.empty()) buffer.append(", ");
                 buffer.appendf("%s", module_names[i]);
             }
         }
         if (buffer.empty()) {
-            ImGui::TextColored(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), "（无）");
+            ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.5f, 1.0f), "全部在线");
         } else {
-            ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "%s", buffer.c_str());
+            ImGui::TextColored(ImVec4(1.0f, 0.25f, 0.25f, 1.0f), "%s", buffer.c_str());
         }
     } else {
-        ImGui::SameLine(0, 0);
         ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "未知");
     }
 
